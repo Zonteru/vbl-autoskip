@@ -1,6 +1,53 @@
 # vbl-autoskip
 
-Script auto-skip / auto-selesai tutorial **Volleyball Legends** (Roblox) di MuMu Player.
+Script auto-skip / auto-selesai tutorial **Volleyball Legends** (Roblox). Ada dua versi:
+
+| File | Jalan di | Cara pakai |
+| --- | --- | --- |
+| `vbl_autoskip.lua` | Executor (Delta / Xeno / Wave / Solara, mobile/PC) | `loadstring` (lihat di bawah) |
+| `vbl_autoskip.py` | PC lewat ADB ke MuMu Player | `python vbl_autoskip.py "bot 2"` |
+
+## Versi executor (loadstring)
+
+Paste di executor saat sudah masuk Volleyball Legends:
+
+```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/Zonteru/vbl-autoskip/main/vbl_autoskip.lua"))()
+```
+
+Cara kerja (loop tiap 0.25 dtk, baca GUI game di `PlayerGui`):
+
+1. Ada tombol / tulisan **SKIP** (termasuk cutscene "PRESS ANY BUTTON TO SKIP") → langsung ditekan / di-tap.
+2. Kalau masih di tugas tutorial dan skip tidak muncul → kerjakan otomatis:
+   - `CHOOSE POWER` / `SERVES x/3` / tombol `TOSS` → click tombol TOSS
+   - "It dropped! ... set it." / `SETS x/3` → click tombol SET
+   - `SPIKE` / `SPIKES x/3` → tap JUMP (`TouchGui.JumpButton`, fallback `Humanoid.Jump`) tiap ±1.4 dtk
+   - dialog Coach Taichou lain / prompt "continue" → tap kotak dialog / tengah layar
+3. Berhenti sendiri begitu layar lobby utama terdeteksi (Play, Abilities, Styles, Shop, ...).
+
+Tekan tombol = `firesignal(MouseButton1Click / Activated)` ke tombol GUI game (kalau
+tidak ada handler, fallback tap sintetis). Tap sintetis = `VirtualUser:ClickButton1` →
+`VirtualInputManager` → `mouse1click` (yang tersedia di executor).
+
+Kontrol di console executor:
+
+| Perintah | Arti |
+| --- | --- |
+| `getgenv().VblAutoskip.state` | state terakhir (`serve_task`, `set_task`, `spike_task`, `skip_prompt`, `lobby`, ...) |
+| `getgenv().VblAutoskip.dump()` | print semua text/tombol yang terbaca script |
+| `getgenv().VblAutoskip.stop()` | stop loop |
+| `getgenv().VblAutoskipConfig = { poll = 0.25, maxSeconds = 600, verbose = true }` | override config (set sebelum loadstring) |
+| `getgenv().VblAutoskipTap = function(x, y) ... end` | tap sintetis custom (set sebelum loadstring) |
+
+Test mock (Luau CLI): `powershell -File D:\testing\vbl-autoskip\test\run.ps1` — 41 check
+semua lolos (state, click tombol, fallback tap, JumpButton, Humanoid.Jump, skip cutscene/tombol,
+teks tip loading diabaikan, nudge, lobby). **Belum diuji live di executor** (di MuMu bot 2 / bot 3
+tidak ada executor terpasang); kalau ada layar yang tidak kebaca, jalankan
+`getgenv().VblAutoskip.dump()` lalu kirim outputnya.
+
+---
+
+## Versi ADB / MuMu (Python)
 
 Dijalankan dari PC lewat ADB. Nyambung ke instance MuMu berdasarkan **nama**
 (mis. `bot 2`), lalu loop terus-menerus:

@@ -1,0 +1,162 @@
+-- drive.lua - appended after vbl_autoskip.lua; asserts observable behaviour.
+
+local pass, fail = 0, 0
+local function check(cond, label, detail)
+    if cond then
+        pass = pass + 1
+        print(string.format("  ok   %s", label))
+    else
+        fail = fail + 1
+        print(string.format("  FAIL %s   %s", label, tostring(detail or "")))
+    end
+end
+
+local function tapsAsText()
+    local parts = {}
+    for _, t in ipairs(MOCK.taps) do
+        parts[#parts + 1] = string.format("%d,%d", t.x, t.y)
+    end
+    return table.concat(parts, " ")
+end
+
+local V = MOCK.env.VblAutoskip
+check(type(V) == "table", "API exposed at getgenv().VblAutoskip")
+check(V.running == true, "loop is running")
+check(V.state == nil, "no state before first tick", tostring(V.state))
+
+print("\n== serve phase ==")
+MOCK.time = 0
+MOCK.setPhase("serve")
+MOCK.taps = {}
+MOCK.clicks = {}
+MOCK.step(1)
+check(V.state == "serve_task", "serve state detected", tostring(V.state))
+check(#MOCK.clicks == 1 and MOCK.clicks[1] == "toss", "TOSS button clicked via firesignal",
+    table.concat(MOCK.clicks, ","))
+check(#MOCK.taps == 0, "no synthetic tap for TOSS card", tapsAsText())
+MOCK.time = 1
+MOCK.step(1)
+check(#MOCK.clicks == 1, "toss cooldown holds", #MOCK.clicks)
+MOCK.time = 7
+MOCK.step(1)
+check(#MOCK.clicks == 2, "toss clicks again after cooldown", #MOCK.clicks)
+
+print("\n== set phase ==")
+MOCK.setPhase("set")
+MOCK.time = 20
+MOCK.clicks = {}
+MOCK.taps = {}
+MOCK.step(1)
+check(V.state == "set_task", "set state detected", tostring(V.state))
+check(#MOCK.clicks == 1 and MOCK.clicks[1] == "set", "SET button clicked", table.concat(MOCK.clicks, ","))
+check(#MOCK.taps == 0, "no synthetic tap for SET card", tapsAsText())
+
+print("\n== spy on wall: set button missing -> reference tap ==")
+MOCK.setBtn.Visible = false
+MOCK.time = 30
+MOCK.taps = {}
+MOCK.step(1)
+check(V.state == "set_task", "set state still detected", tostring(V.state))
+check(#MOCK.taps == 1 and MOCK.taps[1].x == 634 and MOCK.taps[1].y == 655, "fallback tap at SET point", tapsAsText())
+MOCK.setBtn.Visible = true
+
+print("\n== spike phase ==")
+MOCK.setPhase("spike")
+MOCK.time = 40
+MOCK.taps = {}
+MOCK.clicks = {}
+MOCK.step(1)
+check(V.state == "spike_task", "spike state detected", tostring(V.state))
+check(#MOCK.taps == 1 and MOCK.taps[1].x == 1160 and MOCK.taps[1].y == 650,
+    "tap on JumpButton center", tapsAsText())
+check(#MOCK.clicks == 0, "spike card not clicked", table.concat(MOCK.clicks, ","))
+MOCK.time = 41
+MOCK.step(1)
+check(#MOCK.taps == 1, "spike cooldown 1.4s holds", tapsAsText())
+MOCK.time = 42
+MOCK.step(1)
+check(#MOCK.taps == 2, "second jump after cooldown", tapsAsText())
+
+print("\n== spike without TouchGui: Humanoid.Jump fallback ==")
+MOCK.touchGui.Parent = nil
+MOCK.time = 50
+MOCK.taps = {}
+MOCK.step(1)
+check(V.state == "spike_task", "spike state still detected", tostring(V.state))
+check(MOCK.hum.Jump == true, "Humanoid.Jump set", tostring(MOCK.hum.Jump))
+check(#MOCK.taps == 0, "no synthetic tap without JumpButton", tapsAsText())
+MOCK.hum.Jump = false
+MOCK.touchGui.Parent = MOCK.playerGui
+
+print("\n== skip prompt (cutscene label + loading tip) ==")
+MOCK.setPhase("skip")
+MOCK.time = 60
+MOCK.taps = {}
+MOCK.step(1)
+check(V.state == "skip_prompt", "skip prompt detected", tostring(V.state))
+check(#MOCK.taps == 1 and MOCK.taps[1].x == 640 and MOCK.taps[1].y == 360,
+    "tap screen center for cutscene skip", tapsAsText())
+
+print("\n== skip button ==")
+MOCK.setPhase("skipbtn")
+MOCK.time = 70
+MOCK.clicks = {}
+MOCK.taps = {}
+MOCK.step(1)
+check(V.state == "skip_prompt", "skip button state detected", tostring(V.state))
+check(#MOCK.clicks == 1 and MOCK.clicks[1] == "skipbtn", "SKIP button clicked", table.concat(MOCK.clicks, ","))
+check(#MOCK.taps == 0, "no center tap when skip button exists", tapsAsText())
+
+print("\n== loading screen (tip text only) ==")
+MOCK.setPhase("loading")
+MOCK.time = 80
+MOCK.taps = {}
+MOCK.clicks = {}
+MOCK.step(1)
+check(V.state == "transition", "tip text ignored -> transition", tostring(V.state))
+check(#MOCK.taps == 0 and #MOCK.clicks == 0, "no action during loading", tapsAsText())
+
+print("\n== unknown state + nudge ==")
+MOCK.setPhase("unknown")
+MOCK.time = 90
+MOCK.taps = {}
+MOCK.step(1)
+check(V.state == "unknown", "unknown state detected", tostring(V.state))
+check(#MOCK.taps == 0, "no tap before nudge threshold", tapsAsText())
+MOCK.time = 91.2
+MOCK.step(1)
+check(V.state == "unknown", "still unknown", tostring(V.state))
+check(#MOCK.taps == 1 and MOCK.taps[1].x == 640 and MOCK.taps[1].y == 470, "nudge taps the dialog point", tapsAsText())
+MOCK.time = 91.5
+MOCK.step(1)
+check(#MOCK.taps == 1, "nudge cooldown holds", tapsAsText())
+MOCK.time = 95
+MOCK.step(1)
+check(#MOCK.taps == 2, "nudge repeats after cooldown", tapsAsText())
+
+print("\n== continue prompt ==")
+MOCK.setPhase("continue")
+MOCK.time = 100
+MOCK.taps = {}
+MOCK.step(1)
+check(V.state == "continue_prompt", "continue prompt detected", tostring(V.state))
+check(#MOCK.taps == 1 and MOCK.taps[1].x == 640 and MOCK.taps[1].y == 360, "tap center to continue", tapsAsText())
+
+print("\n== lobby ==")
+MOCK.setPhase("lobby")
+MOCK.time = 110
+MOCK.taps = {}
+MOCK.clicks = {}
+MOCK.step(1)
+check(V.state == "lobby", "lobby detected", tostring(V.state))
+check(V.running == false, "loop stopped at lobby", tostring(V.running))
+check(#MOCK.clicks == 0 and #MOCK.taps == 0, "no click/tap in lobby", tapsAsText())
+check(MOCK.lobbyClicks == 0, "lobby buttons untouched", MOCK.lobbyClicks)
+MOCK.time = 200
+MOCK.step(3)
+check(#MOCK.clicks == 0 and #MOCK.taps == 0, "stays stopped after lobby", tapsAsText())
+
+print(string.format("\n%d passed, %d failed", pass, fail))
+if fail > 0 then
+    error("test failures")
+end
