@@ -102,6 +102,58 @@ MOCK.skipButton = skipButton
 local continueGui = makeGui("continue", "DialogContinue")
 inst("TextLabel", { Name = "Prompt", Text = "Tap anywhere to continue", Parent = continueGui })
 
+-- "SKIP TUTORIAL" banner (TextButton, top-right pill) -> opens the confirm dialog
+local bannerGui = makeGui("banner", "TutorialSkipBanner")
+local bannerBtn = inst("TextButton", {
+    Name = "SkipTutorialButton",
+    Text = "SKIP TUTORIAL",
+    AbsolutePosition = vec(1090, 8),
+    AbsoluteSize = vec(182, 44),
+    Parent = bannerGui,
+})
+bannerBtn.MouseButton1Click:Connect(function()
+    MOCK.clicks[#MOCK.clicks + 1] = "banner"
+    MOCK.openSkipDialog()
+end)
+MOCK.bannerBtn = bannerBtn
+
+-- confirm dialog: title "SKIP TUTORIAL" + question + ImageButtons SKIP (orange) / KEEP PLAYING.
+-- Like the real game, the banner stays visible behind the dialog.
+local dlgGui = makeGui("skipdlg", "SkipConfirmDialog")
+inst("TextLabel", { Name = "Title", Text = "SKIP TUTORIAL", Parent = dlgGui })
+inst("TextLabel", { Name = "Question", Text = "Head straight\nto a real\nmatch?", Parent = dlgGui })
+local keepBtn = inst("ImageButton", {
+    Name = "KeepPlayingButton",
+    AbsolutePosition = vec(650, 476),
+    AbsoluteSize = vec(170, 70),
+    Parent = dlgGui,
+})
+inst("TextLabel", { Name = "KeepLabel", Text = "KEEP PLAYING", Parent = keepBtn })
+keepBtn.MouseButton1Click:Connect(function()
+    MOCK.clicks[#MOCK.clicks + 1] = "keep"
+    MOCK.closeSkipDialog()
+end)
+local confirmBtn = inst("ImageButton", {
+    Name = "ConfirmSkipButton",
+    AbsolutePosition = vec(452, 478),
+    AbsoluteSize = vec(176, 70),
+    Parent = dlgGui,
+})
+inst("TextLabel", { Name = "ConfirmLabel", Text = "SKIP", Parent = confirmBtn })
+confirmBtn.MouseButton1Click:Connect(function()
+    MOCK.clicks[#MOCK.clicks + 1] = "confirm_skip"
+    MOCK.closeSkipDialog()
+end)
+MOCK.keepBtn = keepBtn
+MOCK.confirmBtn = confirmBtn
+
+-- same dialog rendered with plain labels only (no clickable handlers) -> fallback tap
+local plainGui = makeGui("skipdlg_plain", "SkipConfirmPlain")
+inst("TextLabel", { Name = "Title", Text = "SKIP TUTORIAL", Parent = plainGui })
+inst("TextLabel", { Name = "Question", Text = "Head straight to a real match?", Parent = plainGui })
+inst("TextLabel", { Name = "SkipWord", Text = "SKIP", Parent = plainGui })
+inst("TextLabel", { Name = "KeepWord", Text = "KEEP PLAYING", Parent = plainGui })
+
 -- pure unknown screen
 local unknownGui = makeGui("unknown", "Mystery")
 inst("TextLabel", { Name = "Weird", Text = "Something weird", Parent = unknownGui })
@@ -170,6 +222,15 @@ function MOCK.setPhase(name)
     elseif guis[name] then
         guis[name].Enabled = true
     end
+end
+
+function MOCK.openSkipDialog()
+    MOCK.phase = "skipdlg"
+    guis.skipdlg.Enabled = true
+end
+
+function MOCK.closeSkipDialog()
+    guis.skipdlg.Enabled = false
 end
 
 MOCK.setPhase("serve")

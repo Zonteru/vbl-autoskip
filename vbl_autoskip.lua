@@ -6,12 +6,19 @@
         loadstring(game:HttpGet("https://raw.githubusercontent.com/Zonteru/vbl-autoskip/main/vbl_autoskip.lua"))()
 
     How it works (loop every CONFIG.poll seconds, reads the game's own PlayerGui):
-        * visible "SKIP" button / "PRESS ANY BUTTON TO SKIP"  -> press it (or tap screen center)
+        * confirm dialog "Head straight to a real match?"  -> click its orange SKIP button
+          (never KEEP PLAYING, never the dialog title / the banner behind it)
+        * "SKIP TUTORIAL" banner button / "PRESS ANY BUTTON TO SKIP" -> press it (or tap screen center)
         * CHOOSE POWER / SERVES x/3 / TOSS                    -> click the TOSS button
         * "It dropped! ... set it." / SETS x/3                -> click the SET button
         * SPIKE / SPIKES x/3                                  -> tap JUMP (TouchGui JumpButton / Humanoid.Jump)
         * other Coach Taichou dialog / "tap anywhere" prompts -> tap the dialog / center
         * lobby UI (Play, Abilities, Styles, Shop, ...)       -> done, script stops by itself
+
+    Live skip flow on Volleyball Legends (verified on MuMu bot 2, 2026-12-20):
+        tap "SKIP TUTORIAL" banner -> dialog "SKIP TUTORIAL / Head straight to a real match?"
+        -> tap orange "SKIP" -> loading tip -> cutscene "PRESS ANY BUTTON TO SKIP"
+        -> real match -> lobby (Play / Abilities / Styles / ... bar). Never tap KEEP PLAYING.
 
     Console controls (executor):
         getgenv().VblAutoskip.state     -- last detected state
@@ -29,13 +36,14 @@ local CONFIG = {
     setCooldown = 2.0,
     spikeCooldown = 1.4,         -- JUMP -> stay airborne -> auto spike
     skipCooldown = 1.0,
+    confirmCooldown = 1.2,       -- tombol SKIP oranye di dialog konfirmasi
     dialogCooldown = 1.5,
     unknownNudgeAfter = 12.0,    -- unknown state for this long -> tap dialog once in a while
     nudgeCooldown = 5.0,
     verbose = false,
 }
 
-local VERSION = "v1"
+local VERSION = "v2"
 local BASE_W, BASE_H = 1280, 720   -- reference layout (screenshots were 1280x720)
 
 -- Reference tap points on the 1280x720 layout (scaled to the real viewport).
@@ -45,6 +53,7 @@ local POINT = {
     jump = { 1150, 650 },    -- JUMP button (bottom right, spike phase)
     center = { 640, 360 },   -- screen center (skip cutscene)
     dialog = { 640, 470 },   -- Coach Taichou dialog box
+    confirmSkip = { 540, 513 }, -- tombol SKIP oranye di dialog "Head straight to a real match?"
 }
 
 local CONTINUE_WORDS = { "continue", "tap anywhere", "next", "got it" }
@@ -424,7 +433,43 @@ local function classify()
     end
     local joined = table.concat(parts, " | ")
 
-    -- 1) skip always wins
+    -- 0) dialog konfirmasi "SKIP TUTORIAL - Head straight to a real match?" (SKIP / KEEP PLAYING)
+    --    Dialog HARUS dicek sebelum tombol SKIP TUTORIAL: waktu dialog terbuka, tombol
+    --    SKIP TUTORIAL di pojok masih kelihatan di belakangnya, dan judul dialog juga
+    --    bertulisan "SKIP TUTORIAL". Yang ditekan cuma tombol aksi "SKIP" oranye, JANGAN
+    --    "KEEP PLAYING", jangan judul dialog, jangan tombol pojok.
+    local dialogOpen = false
+    for _, e in ipairs(entries) do
+        if not e.tip and (e.text:find("head straight", 1, true) ~= nil
+            or e.text:find("keep playing", 1, true) ~= nil) then
+            dialogOpen = true
+            break
+        end
+    end
+    if dialogOpen then
+        local actionBtn = nil
+        for pass = 1, 2 do
+            for _, e in ipairs(entries) do
+                if not e.tip and e.text ~= ""
+                    and e.text:find("tutorial", 1, true) == nil
+                    and e.text:find("keep playing", 1, true) == nil
+                    and e.text:find("press any button", 1, true) == nil
+                    and (e.text == "skip" or (pass == 2 and hasWord(e.text, "skip"))) then
+                    local btn = e.isButton and e.obj or nearestButton(e.obj)
+                    if btn then
+                        actionBtn = btn
+                        break
+                    end
+                end
+            end
+            if actionBtn then
+                break
+            end
+        end
+        return "skip_confirm", "confirm_skip", { btn = actionBtn }
+    end
+
+    -- 1) tombol SKIP TUTORIAL / tulisan "PRESS ANY BUTTON TO SKIP" / SKIP lain
     local skipBtn, skipLabel = nil, nil
     for _, e in ipairs(entries) do
         if not e.tip then
@@ -443,23 +488,21 @@ local function classify()
             end
         end
     end
-    if skipBtn or skipLabel then
-        return "skip_prompt", "skip", { btn = skipBtn }
+    if skipBtn then
+        return "skip_button", "skip", { btn = skipBtn }
+    end
+    if skipLabel then
+        return "skip_prompt", "skip", { btn = nil }
     end
 
-    -- 2) lobby -> finished
+    -- 2) lobby -> finished (Play, Abilities, Styles, Inventory, Shop, Career, Clan, Settings)
     local lobbyHits = 0
-    for _, e in ipairs(entries) do
-        if e.isButton and not e.tip then
-            for _, w in ipairs(LOBBY_WORDS) do
-                if e.text == w or hasWord(e.text, w) then
-                    lobbyHits = lobbyHits + 1
-                    break
-                end
-            end
+    for _, w in ipairs(LOBBY_WORDS) do
+        if hasWord(joined, w) then
+            lobbyHits = lobbyHits + 1
         end
     end
-    if lobbyHits >= 3 then
+    if lobbyHits >= 4 then
         return "lobby", nil, {}
     end
 
@@ -677,7 +720,17 @@ local function iterate(ctx)
     local key, cooldown, desc, btn = nil, 0, nil, nil
     local px, py = POINT.center[1], POINT.center[2]
 
-    if action == "skip" then
+    if action == "confirm_skip" then
+        key = "confirm_skip"
+        cooldown = CONFIG.confirmCooldown
+        btn = info.btn
+        if btn then
+            desc = "konfirmasi SKIP di dialog (" .. tostring(btn.Name) .. ")"
+        else
+            px, py = POINT.confirmSkip[1], POINT.confirmSkip[2]
+            desc = "tap tombol SKIP oranye di dialog"
+        end
+    elseif action == "skip" then
         key = "skip"
         cooldown = CONFIG.skipCooldown
         btn = info.btn

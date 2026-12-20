@@ -11,6 +11,8 @@ Cara kerja singkat:
 
 Yang ditangani:
   * Tombol/tulisan "SKIP" atau layar "PRESS ANY BUTTON TO SKIP" -> auto tap.
+  * Tombol "SKIP TUTORIAL" (pojok kanan atas) -> tap, lalu dialog konfirmasi
+    "Head straight to a real match?" -> tap tombol SKIP oranye (bukan KEEP PLAYING).
   * Tugas tutorial kalau tombol skip tidak muncul:
       - CHOOSE POWER / TOSS (serve)       -> tap TOSS
       - "It dropped! Stand on the spot and set it." / SETS x/3 -> tap SET
@@ -44,12 +46,15 @@ ROBLOX_PKG = "com.roblox.client"
 TEMPLATE_NAMES = (
     "serve_title", "toss_btn", "setdlg", "coach", "sets_counter",
     "spike_title", "spike_counter", "skip", "lobby",
+    "skip_dialog", "skip_dialog_btn",
 )
 
 # Threshold skor TM_CCOEFF_NORMED. Diukur dari screenshot asli: template yang cocok
 # dapat 0.98-1.00, state lain maksimal ~0.61.
-SKIP_T = 0.80
+SKIP_T = 0.74
 EXTRA_SKIP_T = 0.78
+SKIP_DIALOG_T = 0.72
+SKIP_DIALOG_BTN_T = 0.70
 LOBBY_T = 0.80
 SERVE_TITLE_T = 0.70
 TOSS_T = 0.72
@@ -65,6 +70,7 @@ POINT_SET = (634, 655)      # tombol SET / Shift (bawah tengah, fase set)
 POINT_JUMP = (1150, 650)    # tombol JUMP besar (kanan bawah, fase spike)
 POINT_CENTER = (640, 360)   # tengah layar (skip cutscene)
 POINT_DIALOG = (640, 470)   # kotak dialog Coach Taichou
+POINT_SKIP_CONFIRM = (540, 513)  # tombol SKIP oranye di dialog "Head straight to a real match?"
 
 # action -> (titik tap, cooldown detik, deskripsi)
 ACTIONS = {
@@ -383,7 +389,8 @@ def load_templates(tdir):
     try:
         for fn in sorted(os.listdir(tdir)):
             low = fn.lower()
-            if low.startswith("skip_") and low.endswith(".png"):
+            # skip_dialog* = template khusus dialog konfirmasi (dipakai di classify, bukan tombol skip generik)
+            if low.startswith("skip_") and not low.startswith("skip_dialog") and low.endswith(".png"):
                 img = cv2.imread(os.path.join(tdir, fn), cv2.IMREAD_GRAYSCALE)
                 if img is not None:
                     extra_skip.append((fn, img))
@@ -421,6 +428,20 @@ def classify(gray, tpls, extra_skip=()):
         x, y = locs[name]
         return x + tpl.shape[1] / 2.0, y + tpl.shape[0] / 2.0
 
+    # 0) dialog konfirmasi "SKIP TUTORIAL - Head straight to a real match?" (SKIP / KEEP PLAYING)
+    #    -> tap tombol SKIP oranye di kiri bawah dialog, JANGAN tombol SKIP TUTORIAL di pojok
+    #    (tombol pojok itu masih kelihatan di belakang dialog dan cuma buka dialog ini lagi).
+    if scores.get("skip_dialog", 0.0) >= SKIP_DIALOG_T:
+        bx, by = locs.get("skip_dialog_btn", (0, 0))
+        btn_tpl = tpls.get("skip_dialog_btn")
+        if btn_tpl is not None and scores.get("skip_dialog_btn", 0.0) >= SKIP_DIALOG_BTN_T:
+            cx = bx + btn_tpl.shape[1] / 2.0
+            cy = by + btn_tpl.shape[0] / 2.0
+        else:
+            cx, cy = POINT_SKIP_CONFIRM
+        return Classified("skip_confirm", "tap_at",
+                          {"x": cx, "y": cy, "text": "skip_confirm", "kind": "skip"}, scores)
+
     # 1) skip selalu prioritas
     if scores.get("skip", 0.0) >= SKIP_T:
         return Classified("skip_prompt", "tap_center", {}, scores)
@@ -452,7 +473,8 @@ def classify(gray, tpls, extra_skip=()):
 def fmt_scores(scores, names=None):
     if names is None:
         names = ("serve_title", "toss_btn", "setdlg", "sets_counter",
-                 "spike_title", "spike_counter", "skip", "lobby", "coach")
+                 "spike_title", "spike_counter", "skip", "skip_dialog",
+                 "skip_tutorial.png", "skip_tutorial2.png", "lobby", "coach")
     parts = []
     for n in names:
         if n in scores:
@@ -577,7 +599,10 @@ def main(argv=None):
 
         # OCR: cari tombol/tulisan SKIP generik di posisi mana pun, dan prompt
         # lanjut (NEXT/OK/...) saat state belum dikenali.
-        if (ocr is not None and ocr.ok and cl.state not in ("skip_prompt", "skip_button", "lobby", "transition")):
+        # State skip_confirm dikecualikan: di dialog konfirmasi ada tulisan
+        # "SKIP TUTORIAL" (judul) + tombol SKIP yang sudah ditangani template,
+        # OCR malah nyangkut ke judul dialog (bukan tombol SKIP oranye).
+        if (ocr is not None and ocr.ok and cl.state not in ("skip_prompt", "skip_button", "skip_confirm", "lobby", "transition")):
             ocr_lines = ocr.read(base_img)
             hit = find_word(ocr_lines, SKIP_RE)
             kind = "skip"

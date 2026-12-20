@@ -103,9 +103,47 @@ MOCK.time = 70
 MOCK.clicks = {}
 MOCK.taps = {}
 MOCK.step(1)
-check(V.state == "skip_prompt", "skip button state detected", tostring(V.state))
+check(V.state == "skip_button", "skip button state detected", tostring(V.state))
 check(#MOCK.clicks == 1 and MOCK.clicks[1] == "skipbtn", "SKIP button clicked", table.concat(MOCK.clicks, ","))
 check(#MOCK.taps == 0, "no center tap when skip button exists", tapsAsText())
+
+print("\n== SKIP TUTORIAL banner -> confirm dialog -> orange SKIP ==")
+MOCK.setPhase("banner")
+MOCK.time = 74
+MOCK.clicks = {}
+MOCK.taps = {}
+MOCK.step(1)
+check(V.state == "skip_button", "banner state detected", tostring(V.state))
+check(#MOCK.clicks == 1 and MOCK.clicks[1] == "banner", "SKIP TUTORIAL banner clicked", table.concat(MOCK.clicks, ","))
+check(MOCK.phase == "skipdlg", "dialog opened by banner click", tostring(MOCK.phase))
+check(#MOCK.taps == 0, "banner handled by click, no blind tap", tapsAsText())
+MOCK.time = 75.5
+MOCK.step(1)
+check(V.state == "skip_confirm", "confirm dialog state detected", tostring(V.state))
+check(#MOCK.clicks == 2 and MOCK.clicks[2] == "confirm_skip", "orange SKIP clicked", table.concat(MOCK.clicks, ","))
+local kept = false
+for _, c in ipairs(MOCK.clicks) do
+    if c == "keep" then kept = true end
+end
+check(not kept, "KEEP PLAYING never clicked", table.concat(MOCK.clicks, ","))
+check(#MOCK.taps == 0, "dialog handled by click, no blind tap", tapsAsText())
+MOCK.setPhase("loading")
+MOCK.time = 78
+MOCK.clicks = {}
+MOCK.step(1)
+check(V.state == "transition", "after SKIP -> loading tip -> transition", tostring(V.state))
+check(#MOCK.clicks == 0, "nothing clicked on loading screen", table.concat(MOCK.clicks, ","))
+
+print("\n== confirm dialog without clickable button -> tap orange SKIP point ==")
+MOCK.setPhase("skipdlg_plain")
+MOCK.time = 79
+MOCK.taps = {}
+MOCK.clicks = {}
+MOCK.step(1)
+check(V.state == "skip_confirm", "dialog state detected (labels only)", tostring(V.state))
+check(#MOCK.taps == 1 and MOCK.taps[1].x == 540 and MOCK.taps[1].y == 513,
+    "fallback tap at orange SKIP point", tapsAsText())
+check(#MOCK.clicks == 0, "no button click in plain dialog", table.concat(MOCK.clicks, ","))
 
 print("\n== loading screen (tip text only) ==")
 MOCK.setPhase("loading")

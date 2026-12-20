@@ -17,13 +17,20 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/Zonteru/vbl-autoskip/
 
 Cara kerja (loop tiap 0.25 dtk, baca GUI game di `PlayerGui`):
 
-1. Ada tombol / tulisan **SKIP** (termasuk cutscene "PRESS ANY BUTTON TO SKIP") → langsung ditekan / di-tap.
-2. Kalau masih di tugas tutorial dan skip tidak muncul → kerjakan otomatis:
+1. Dialog konfirmasi **"Head straight to a real match?"** → click tombol **SKIP** oranye di dialog.
+   (Tidak pernah click KEEP PLAYING, judul dialog "SKIP TUTORIAL", atau tombol SKIP TUTORIAL di belakang dialog.)
+2. Tombol **"SKIP TUTORIAL"** (pojok kanan atas / tengah atas layar) atau cutscene "PRESS ANY BUTTON TO SKIP" → click / tap.
+3. Kalau masih di tugas tutorial dan skip tidak muncul → kerjakan otomatis:
    - `CHOOSE POWER` / `SERVES x/3` / tombol `TOSS` → click tombol TOSS
    - "It dropped! ... set it." / `SETS x/3` → click tombol SET
    - `SPIKE` / `SPIKES x/3` → tap JUMP (`TouchGui.JumpButton`, fallback `Humanoid.Jump`) tiap ±1.4 dtk
    - dialog Coach Taichou lain / prompt "continue" → tap kotak dialog / tengah layar
-3. Berhenti sendiri begitu layar lobby utama terdeteksi (Play, Abilities, Styles, Shop, ...).
+4. Berhenti sendiri begitu layar lobby utama terdeteksi (Play, Abilities, Styles, Inventory, Shop, Career, Clan, Settings).
+
+Alur skip yang terverifikasi live (MuMu bot 2, 20 Des 2026): tap **SKIP TUTORIAL** →
+dialog `SKIP TUTORIAL / Head straight to a real match?` → tap **SKIP** oranye →
+layar loading + tip → cutscene "PRESS ANY BUTTON TO SKIP" → real match → lobby
+(bar Play / Abilities / Styles / Inventory / Shop / Career / Clan / Settings; popup Starter Pack boleh muncul).
 
 Tekan tombol = `firesignal(MouseButton1Click / Activated)` ke tombol GUI game (kalau
 tidak ada handler, fallback tap sintetis). Tap sintetis = `VirtualUser:ClickButton1` →
@@ -33,17 +40,19 @@ Kontrol di console executor:
 
 | Perintah | Arti |
 | --- | --- |
-| `getgenv().VblAutoskip.state` | state terakhir (`serve_task`, `set_task`, `spike_task`, `skip_prompt`, `lobby`, ...) |
+| `getgenv().VblAutoskip.state` | state terakhir (`skip_confirm`, `skip_button`, `skip_prompt`, `serve_task`, `set_task`, `spike_task`, `lobby`, ...) |
 | `getgenv().VblAutoskip.dump()` | print semua text/tombol yang terbaca script |
 | `getgenv().VblAutoskip.stop()` | stop loop |
 | `getgenv().VblAutoskipConfig = { poll = 0.25, maxSeconds = 600, verbose = true }` | override config (set sebelum loadstring) |
 | `getgenv().VblAutoskipTap = function(x, y) ... end` | tap sintetis custom (set sebelum loadstring) |
 
-Test mock (Luau CLI): `powershell -File D:\testing\vbl-autoskip\test\run.ps1` — 41 check
+Test mock (Luau CLI): `powershell -File D:\testing\vbl-autoskip\test\run.ps1` — 54 check
 semua lolos (state, click tombol, fallback tap, JumpButton, Humanoid.Jump, skip cutscene/tombol,
-teks tip loading diabaikan, nudge, lobby). **Belum diuji live di executor** (di MuMu bot 2 / bot 3
-tidak ada executor terpasang); kalau ada layar yang tidak kebaca, jalankan
-`getgenv().VblAutoskip.dump()` lalu kirim outputnya.
+banner SKIP TUTORIAL → dialog konfirmasi → click SKIP oranye (KEEP PLAYING tidak pernah disentuh,
+judul dialog tidak dipilih), fallback tap `(540,513)` kalau tombol tanpa handler, teks tip loading
+diabaikan, nudge, lobby). **Belum diuji live di executor** (di MuMu bot 2 / bot 3 tidak ada executor
+terpasang; alur skip-nya sendiri sudah diverifikasi live lewat ADB di bot 2); kalau ada layar yang
+tidak kebaca, jalankan `getgenv().VblAutoskip.dump()` lalu kirim outputnya.
 
 ---
 
@@ -54,10 +63,11 @@ Dijalankan dari PC lewat ADB. Nyambung ke instance MuMu berdasarkan **nama**
 
 1. Ambil screenshot display Android tempat Roblox tampil.
 2. Klasifikasi layar lewat template matching (OpenCV) + OCR opsional (Windows OCR).
-3. Kalau ada tombol/tulisan **SKIP** → langsung di-tap.
+3. Dialog konfirmasi "Head straight to a real match?" → tap tombol SKIP oranye.
+   Tombol "SKIP TUTORIAL" / tulisan **SKIP** → langsung di-tap.
 4. Kalau masih di tugas tutorial dan skip tidak muncul → tap tombol yang dibutuhkan
    sampai selesai (TOSS → SET → JUMP/SPIKE ×3).
-5. Berhenti sendiri begitu layar lobby utama terdeteksi (tombol Play hijau di kiri bawah).
+5. Berhenti sendiri begitu layar lobby utama terdeteksi (state `lobby`, exit 0).
 
 ## Kebutuhan
 
@@ -119,25 +129,32 @@ Diukur langsung di MuMu Android 15 (Roblox tampil di display logis #2, layar 128
 
 | Layar | State | Aksi |
 | --- | --- | --- |
+| Dialog "SKIP TUTORIAL / Head straight to a real match?" (tombol SKIP oranye + KEEP PLAYING hijau) | `skip_confirm` | tap tombol SKIP oranye (dicari via template; fallback `(540, 513)`); KEEP PLAYING tidak pernah disentuh |
+| Tombol "SKIP TUTORIAL" (pojok kanan atas di bot 3, tengah atas di bot 2 — HUD Roblox mobile beda layout) | `skip_button` | tap titik tengah template yang cocok |
 | `CHOOSE POWER` / gauge Hit Power / tombol TOSS | `serve_task` | tap TOSS `(634, 658)` |
 | Coach Taichou: "It dropped! Stand on the spot and set it." / `SETS x/3` | `set_task` | tap SET `(634, 655)` |
 | Judul `SPIKE` / `SPIKES x/3` / tombol JUMP–SPIKE | `spike_task` | tap JUMP `(1150, 650)` tiap ±1.4 dtk; 1 tap = 1 spike, 3× → layar gelap |
-| Layar gelap / loading | `transition` | tunggu |
+| Layar gelap / loading + tip | `transition` | tunggu |
 | Cutscene "PRESS ANY BUTTON TO SKIP" | `skip_prompt` | tap tengah `(640, 360)` |
 | Tombol/tulisan "SKIP/Skip" lain (via OCR) | `skip_button` | tap posisi kata "skip" |
 | Dialog Coach Taichou lain | `coach_dialog` | tap kotak dialog `(640, 470)` |
-| Lobby utama (tombol Play hijau kiri-bawah) | `lobby` | selesai, exit 0 |
+| Lobby utama (bar Play/Abilities/Styles/Inventory/Shop/Career/Clan/Settings) | `lobby` | selesai, exit 0 |
 | Tidak dikenali | `unknown` | tunggu; kalau kata NEXT/OK/CONTINUE/START/BEGIN terlihat via OCR → tap; kalau >12 dtk tetap unknown → tap nudge `(640, 470)` tiap 5 dtk |
 
 Semua koordinat di atas relatif layar 1280×720 dan di-scale otomatis kalau ukuran
 screenshot berbeda.
 
+Setelah dialog SKIP dikonfirmasi, alur live-nya: layar loading + tip ("TIP: The receiving team
+can't block or spike a serve.") → cutscene "PRESS ANY BUTTON TO SKIP" → real match → lobby
+(popup Starter Pack boleh muncul di tengah, lobby tetap kedeteksi).
+
 ## Kalau muncul tombol SKIP baru yang tidak terdeteksi
 
 Simpan crop tombol itu (dari screenshot 1280×720) ke folder `templates/` dengan nama
 berawalan `skip_` (contoh `templates/skip_tutorial.png`). Script otomatis memuat semua
-`templates/skip_*.png`, mencocokkannya tiap frame (threshold 0.78), lalu tap titik tengah
-match-nya.
+`templates/skip_*.png` (kecuali `skip_dialog*`), mencocokkannya tiap frame (threshold 0.78),
+lalu tap titik tengah match-nya. Kalau HUD pindah posisi (layout Roblox mobile beda), tambah
+crop baru dengan nama `skip_*.png` lain.
 
 Template bawaan:
 
@@ -147,7 +164,11 @@ Template bawaan:
 | `setdlg.png`, `coach.png`, `sets_counter.png` | dialog set, papan nama Coach Taichou, counter SETS |
 | `spike_title.png`, `spike_counter.png` | judul SPIKE & counter SPIKES |
 | `skip.png` | teks "PRESS ANY BUTTON TO SKIP" |
-| `lobby.png` | tombol Play di lobby |
+| `skip_tutorial.png` | tombol "SKIP TUTORIAL" layout bot 3 (pojok kanan atas, 182×46) |
+| `skip_tutorial2.png` | tombol "SKIP TUTORIAL" layout bot 2 (tengah atas, 156×40, HUD dengan topbar Roblox) |
+| `skip_dialog.png` | teks dialog konfirmasi "Head straight to a real match?" |
+| `skip_dialog_btn.png` | tombol SKIP oranye di dialog (crop 176×70, tengah `(540, 513)`) |
+| `lobby.png` | bar menu lobby (Play/Abilities/...) |
 
 ## Cara kerja teknis (ringkas)
 
@@ -157,21 +178,31 @@ Template bawaan:
 - **Screenshot**: `adb exec-out screencap -p -d <uniqueId>` (uniqueId display diambil dari `dumpsys display`).
   Output adb bisa diawali baris peringatan teks sebelum signature PNG → dipotong di `\x89PNG`.
 - **Tap**: `adb shell input -d <display_logis> tap X Y`.
-- **Klasifikasi**: `cv2.matchTemplate` TM_CCOEFF_NORMED (grayscale) untuk 9 template.
-  Tinggi: skip ≥ 0.80, lobby ≥ 0.80, serve ≥ 0.70/0.72, set ≥ 0.72/0.66, spike ≥ 0.80/0.64, coach ≥ 0.78.
-  (Pada screenshot uji: template cocok 0.98–1.00, state lain maksimal ~0.61.)
+- **Klasifikasi**: `cv2.matchTemplate` TM_CCOEFF_NORMED (grayscale) untuk 11 template.
+  Urutan cek: dialog konfirmasi (`skip_dialog` ≥ 0.72 → tap `skip_dialog_btn` ≥ 0.70, fallback `(540, 513)`) →
+  `skip` ≥ 0.74 → `skip_*` ≥ 0.78 → lobby ≥ 0.80 → serve ≥ 0.70/0.72 → set ≥ 0.72/0.66 →
+  spike ≥ 0.80/0.64 → coach ≥ 0.78.
+  (Pada screenshot uji: template cocok 0.94–1.00, state lain maksimal ~0.53; cutscene skip kena 0.79
+  waktu teksnya kepotong sidebar MuMu, makanya threshold skip diturunkan ke 0.74.)
 - **OCR (opsional)**: Windows OCR `en-US` via paket `winsdk`. Mencari kata `skip`
   (regex `\bskip\b`) di semua state non-lobby, dan prompt lanjut (`continue|next|start|begin|got it|tap to continue|tap anywhere|ok`)
-  hanya saat state `unknown`. Kalau `winsdk`/OCR tidak tersedia, script jalan terus tanpa OCR.
+  hanya saat state `unknown`. Saat `skip_confirm` OCR dimatikan (judul dialognya juga bertuliskan
+  "SKIP TUTORIAL" — dulu OCR malah nyangkut ke judul dialog). Kalau `winsdk`/OCR tidak tersedia, script jalan terus tanpa OCR.
 - **Cooldown tap**: TOSS 6 dtk, SET 2 dtk, JUMP 1.4 dtk, skip 1 dtk, dialog 1.5 dtk.
 
 ## Status verifikasi
 
-- Klasifikasi offline: 19 screenshot asli dari sesi tutorial bot 2 (`D:\testing\vbl_research\`)
-  terklasifikasi benar semua (serve_task / set_task / spike_task / transition / skip_prompt / lobby / unknown),
-  tanpa false positive OCR.
+- Klasifikasi offline: 29 screenshot asli dari sesi tutorial bot 2/bot 3 (`D:\testing\vbl_research\`)
+  terklasifikasi benar semua (serve_task / set_task / spike_task / transition / skip_prompt /
+  skip_button / skip_confirm / lobby / unknown), tanpa false positive OCR.
 - Live di bot 2 (`127.0.0.1:16416`): resolusi device, deteksi display (`logical=2`),
-  `screencap`, klasifikasi, dan loop (`--once`, `--dry-run`, termasuk nudge) sudah diuji.
-- **Belum diuji**: satu run penuh ujung-ke-ujung di akun yang baru mulai tutorial, karena
-  saat script dibuat tutorial bot 2 dan bot 3 sudah selesai (bot 2 sekarang di match).
-  Jalankan pertama kali dengan `--dry-run` untuk memastikan state terbaca, lalu tanpa `--dry-run`.
+  `screencap`, klasifikasi, loop, dan alur skip penuh sudah diuji: tap banner SKIP TUTORIAL
+  `(640,74)` → dialog terbuka → tap tombol SKIP oranye `(540,513)` → loading tip → cutscene
+  "PRESS ANY BUTTON TO SKIP" → real match → lobby (terdeteksi `state=lobby`, script exit 0).
+- Layout HUD beda per device: bot 3 (fullscreen, tanpa sidebar) tombol SKIP TUTORIAL di pojok
+  kanan atas `(1094–1272, 9–52)`; bot 2 (topbar Roblox mobile + sidebar MuMu) di tengah atas
+  `(562–718, 54–94)`. Dua-duanya sudah ada template-nya (`skip_tutorial.png` & `skip_tutorial2.png`).
+- **Belum diuji**: satu run penuh ujung-ke-ujung `python vbl_autoskip.py "bot 2"` mulai dari
+  tutorial fresh sampai exit 0 (bagian-bagiannya sudah diuji live semua; kombinasi loop-nya
+  belum diulang di tutorial yang baru di-reset). Jalankan pertama kali dengan `--dry-run` untuk
+  memastikan state terbaca, lalu tanpa `--dry-run`.
