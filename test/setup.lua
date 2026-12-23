@@ -182,6 +182,35 @@ end)
 MOCK.touchGui = touchGui
 MOCK.jumpBtn = jumpBtn
 
+-- TOSS card yang cuma dengerin Activated (MouseButton1Click 0 koneksi)
+local actGui = makeGui("activated", "TutorialActivated")
+inst("TextLabel", { Name = "Counter", Text = "SERVES 2/3", Parent = actGui })
+inst("TextLabel", { Name = "Title", Text = "CHOOSE POWER", Parent = actGui })
+local actBtn = inst("ImageButton", {
+    Name = "TossButton",
+    AbsolutePosition = vec(594, 628),
+    AbsoluteSize = vec(80, 60),
+    Parent = actGui,
+})
+inst("TextLabel", { Name = "TossLabel", Text = "TOSS", Parent = actBtn })
+actBtn.Activated:Connect(function()
+    MOCK.clicks[#MOCK.clicks + 1] = "activated_toss"
+end)
+MOCK.actBtn = actBtn
+
+-- TOSS card tanpa handler sama sekali di dua sinyal -> clickButton false -> rawTap tengah tombol
+local deadGui = makeGui("deadbtn", "TutorialDeadButton")
+inst("TextLabel", { Name = "Counter", Text = "SERVES 3/3", Parent = deadGui })
+inst("TextLabel", { Name = "Title", Text = "CHOOSE POWER", Parent = deadGui })
+local deadBtn = inst("ImageButton", {
+    Name = "TossButton",
+    AbsolutePosition = vec(594, 628),
+    AbsoluteSize = vec(80, 60),
+    Parent = deadGui,
+})
+inst("TextLabel", { Name = "TossLabel", Text = "TOSS", Parent = deadBtn })
+MOCK.deadBtn = deadBtn
+
 -- character with humanoid (Humanoid.Jump fallback)
 local char = inst("Model", { Name = "LocalPlayer", Parent = workspace })
 local hum = inst("Humanoid", { Name = "Humanoid", Parent = char })

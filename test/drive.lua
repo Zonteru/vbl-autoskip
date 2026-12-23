@@ -236,9 +236,64 @@ check(V.state == "dive_task", "dive task detected", tostring(V.state))
 check(#MOCK.clicks == 1 and MOCK.clicks[1] == "d_dive", "DIVE button clicked", table.concat(MOCK.clicks, ","))
 check(#MOCK.taps == 0, "no fallback tap when DIVE button exists", tapsAsText())
 
+print("\n== status panel ==")
+check(V.version == "v3", "version v3", tostring(V.version))
+check(V.statusGui ~= nil and V.statusGui.Parent == MOCK.hui, "status ScreenGui dibuat di gethui",
+    tostring(V.statusGui and V.statusGui.Parent))
+check(V.statusGui ~= nil and V.statusGui:GetAttribute("VblAutoskipUi") == true,
+    "panel ditandai attribute VblAutoskipUi")
+local info = V.statusGui and MOCK.find(V.statusGui, "Info")
+local infoText = info and info.Text or ""
+check(info ~= nil and infoText:find("VBL Autoskip v3", 1, true) ~= nil, "label menampilkan versi", infoText)
+check(infoText:find("area: tutorial", 1, true) ~= nil, "label menampilkan area", infoText)
+check(infoText:find("state: dive_task", 1, true) ~= nil, "label menampilkan state", infoText)
+check(infoText:find("tekan DIVE", 1, true) ~= nil, "label menampilkan aksi terakhir", infoText)
+check(type(V.heartbeat) == "number", "heartbeat terisi", tostring(V.heartbeat))
+
+-- panel fallback di PlayerGui dengan teks menyesatkan tidak boleh ikut kebaca scanUi
+if info ~= nil then
+    info.Text = "SKIP TUTORIAL | Head straight to a real match? | KEEP PLAYING"
+    V.statusGui.Parent = MOCK.playerGui
+    local st, act = V.classify()
+    check(st == "dive_task", "teks panel di PlayerGui diabaikan classify", tostring(st))
+    check(act == "tap_dive", "aksi tetap perintah coach, bukan skip", tostring(act))
+    MOCK.time = 122
+    MOCK.clicks = {}
+    MOCK.taps = {}
+    MOCK.step(1)
+    check(V.state == "dive_task", "state tetap dive_task walau panel di PlayerGui", tostring(V.state))
+    check(#MOCK.clicks == 1 and MOCK.clicks[1] == "d_dive", "yang diklik tetap DIVE",
+        table.concat(MOCK.clicks, ","))
+    check(#MOCK.taps == 0, "tidak ada tap SKIP andalan panel", tapsAsText())
+    info.Text = "VBL Autoskip v3"
+    V.statusGui.Parent = MOCK.hui
+end
+
+print("\n== TOSS card only listens on Activated (MouseButton1Click has 0 connections) ==")
+MOCK.setPhase("activated")
+MOCK.time = 123
+MOCK.clicks = {}
+MOCK.taps = {}
+MOCK.step(1)
+check(V.state == "serve_task", "state serve_task", tostring(V.state))
+check(#MOCK.clicks == 1 and MOCK.clicks[1] == "activated_toss",
+    "Activated fired when MouseButton1Click has 0 handlers", table.concat(MOCK.clicks, ","))
+check(#MOCK.taps == 0, "no synthetic tap needed", tapsAsText())
+
+print("\n== TOSS card with no signal handlers: fallback tap at button center ==")
+MOCK.setPhase("deadbtn")
+MOCK.time = 130
+MOCK.clicks = {}
+MOCK.taps = {}
+MOCK.step(1)
+check(V.state == "serve_task", "state serve_task", tostring(V.state))
+check(#MOCK.clicks == 0, "nothing fired on dead signals", table.concat(MOCK.clicks, ","))
+check(#MOCK.taps == 1 and MOCK.taps[1].x == 634 and MOCK.taps[1].y == 658,
+    "rawTap at TOSS card center", tapsAsText())
+
 print("\n== real match HUD: wait quietly ==")
 MOCK.setPhase("match")
-MOCK.time = 130
+MOCK.time = 140
 MOCK.clicks = {}
 MOCK.taps = {}
 MOCK.step(1)
@@ -258,11 +313,25 @@ MOCK.clicks = {}
 MOCK.step(1)
 check(V.state == "lobby", "lobby detected", tostring(V.state))
 check(V.running == false, "loop stopped at lobby", tostring(V.running))
+check(V.stopReason == "lobby", "stopReason=lobby", tostring(V.stopReason))
 check(#MOCK.clicks == 0 and #MOCK.taps == 0, "no click/tap in lobby", tapsAsText())
 check(MOCK.lobbyClicks == 0, "lobby buttons untouched", MOCK.lobbyClicks)
 MOCK.time = 200
 MOCK.step(3)
 check(#MOCK.clicks == 0 and #MOCK.taps == 0, "stays stopped after lobby", tapsAsText())
+check(info ~= nil and info.Text:find("selesai: lobby", 1, true) ~= nil,
+    "panel status akhir: selesai lobby", info and info.Text)
+
+print("\n== detectArea: cue tutorial menang atas kata lobby ==")
+MOCK.setPhase("serve")
+MOCK.guis.lobby.Enabled = true
+local area2 = V.detectArea()
+check(area2 == "tutorial", "layar tutorial + bar lobby -> tetap tutorial", tostring(area2))
+MOCK.guis.lobby.Enabled = false
+MOCK.setPhase("lobby")
+local area3 = V.detectArea()
+check(area3 == "lobby", "lobby murni -> lobby", tostring(area3))
+MOCK.setPhase("serve")
 
 print(string.format("\n%d passed, %d failed", pass, fail))
 if fail > 0 then

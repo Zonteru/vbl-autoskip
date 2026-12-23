@@ -35,14 +35,24 @@
     Console controls (executor):
         getgenv().VblAutoskip.state     -- last detected state
         getgenv().VblAutoskip.area      -- area detected at start: "tutorial" | "lobby" | "other"
+        getgenv().VblAutoskip.stopReason -- "lobby" | "not_tutorial" | "timeout" | "stop"
+        getgenv().VblAutoskip.lastAction -- { key, desc, how, at } aksi terakhir yang berhasil
+        getgenv().VblAutoskip.heartbeat -- os.time() terakhir loop hidup (deteksi sesi basi)
         getgenv().VblAutoskip.dump()    -- print every text/button the script can see
         getgenv().VblAutoskip.detectArea() -- cek area sekarang tanpa aksi ("tutorial"/"lobby"/"other", sample text)
         getgenv().VblAutoskip.stop()    -- stop the loop
+        getgenv().VblAutoskip.destroyStatus() -- hapus panel status di layar
+    Status panel (on-screen, small, pojok kiri atas): shows version, area, state,
+    aksi terakhir, dan alasan berhenti. Panel ditandai attribute "VblAutoskipUi"
+    dan tidak pernah ikut dibaca scanUi/classify.
     Optional overrides before loadstring:
-        getgenv().VblAutoskipConfig = { poll = 0.25, maxSeconds = 600, verbose = true }
+        getgenv().VblAutoskipConfig = { poll = 0.25, maxSeconds = 600, verbose = true, startupWait = 30, statusGui = true }
         getgenv().VblAutoskipTap = function(x, y) ... end   -- custom synthetic tap
+    Reload aman: loadstring ulang otomatis mengambil alih kalau sesi lama sudah
+    tidak heartbeat (mis. error / hang). Sesi lama yang masih hidup ditolak.
 ]]
 
+local function main()
 local CONFIG = {
     poll = 0.25,                 -- seconds between UI scans
     maxSeconds = 600,            -- 0 = no timeout
@@ -56,11 +66,14 @@ local CONFIG = {
     dialogCooldown = 1.5,
     unknownNudgeAfter = 12.0,    -- unknown state for this long -> tap dialog once in a while
     nudgeCooldown = 5.0,
-    startupWait = 8.0,           -- auto-deteksi area saat start: tunggu UI tutorial max sekian detik
+    startupWait = 30.0,          -- auto-deteksi area saat start: tunggu UI tutorial max sekian detik
+    heartbeatStale = 4.0,        -- sesi lama dianggap mati kalau heartbeat lebih tua dari ini (dtk)
+    statusGui = true,            -- panel status on-screen
+    statusHideOnDone = true,     -- sembunyikan panel 6 dtk setelah sampai lobby
     verbose = false,
 }
 
-local VERSION = "v2"
+local VERSION = "v3"
 local BASE_W, BASE_H = 1280, 720   -- reference layout (screenshots were 1280x720)
 
 -- Reference tap points on the 1280x720 layout (scaled to the real viewport).
@@ -132,19 +145,54 @@ pcall(function()
     end
 end)
 
-if type(env.VblAutoskip) == "table" and env.VblAutoskip.running == true then
-    print("[VBL Autoskip] already running - call getgenv().VblAutoskip.stop() before reloading.")
-    return
-end
-
 if type(env.VblAutoskipConfig) == "table" then
     for k, v in pairs(env.VblAutoskipConfig) do
         CONFIG[k] = v
     end
 end
 
+-- Jam dinding (os.time) buat heartbeat: bisa dibandingkan antar loadstring.
+local function wallTime()
+    local ok, t = pcall(function()
+        return os.time()
+    end)
+    if ok and type(t) == "number" then
+        return t
+    end
+    return os.clock()
+end
+
 local function log(msg)
     print("[VBL Autoskip] " .. tostring(msg))
+end
+
+-- Sesi lama: kalau heartbeat-nya masih segar berarti loop lama memang hidup -> tolak.
+-- Kalau heartbeat basi / tidak ada (loop lama error/hang tanpa set running=false),
+-- hentikan & ambil alih, jangan diam-diam return ("already running").
+do
+    local prev = env.VblAutoskip
+    if type(prev) == "table" and prev.running == true then
+        local hb = tonumber(prev.heartbeat)
+        local age = hb and (wallTime() - hb) or nil
+        local staleAfter = tonumber(CONFIG.heartbeatStale) or 4
+        if age ~= nil and age <= staleAfter then
+            log(string.format("already running (heartbeat %.1fs lalu) - panggil getgenv().VblAutoskip.stop() dulu.",
+                age))
+            return
+        end
+        pcall(function()
+            if type(prev.stop) == "function" then
+                prev.stop()
+            end
+        end)
+        pcall(function()
+            if prev.statusGui ~= nil then
+                prev.statusGui:Destroy()
+            end
+        end)
+        log(string.format("sesi lama tidak aktif (heartbeat %s) - ambil alih.",
+            hb and string.format("%.0fs lalu", age) or "tidak ada"))
+    end
 end
 
 local function clean(text)
@@ -156,6 +204,136 @@ local function clean(text)
     s = s:gsub("^%s+", "")
     s = s:gsub("%s+$", "")
     return s
+end
+
+-- ---------------------------------------------------------------- status panel
+
+local STATUS_ATTR = "VblAutoskipUi"
+local statusState = { gui = nil, label = nil, text = nil }
+
+-- True kalau obj ada di dalam panel status kita (biar tidak ikut kebaca scanUi).
+local function isAutoskipUi(obj)
+    local node = obj
+    local depth = 0
+    while node and depth < 40 do
+        depth = depth + 1
+        local okN, name = pcall(function()
+            return node.Name
+        end)
+        if okN and name == "VblAutoskipStatus" then
+            return true
+        end
+        local okA, v = pcall(function()
+            return node:GetAttribute(STATUS_ATTR)
+        end)
+        if okA and v == true then
+            return true
+        end
+        local okP, parent = pcall(function()
+            return node.Parent
+        end)
+        if not okP then
+            break
+        end
+        node = parent
+    end
+    return false
+end
+
+local function destroyStatus()
+    local g = statusState.gui
+    statusState.gui, statusState.label, statusState.text = nil, nil, nil
+    if g then
+        pcall(function()
+            g:Destroy()
+        end)
+    end
+end
+
+local function pickStatusParent(gui)
+    local candidates = {}
+    if type(gethui) == "function" then
+        local ok, h = pcall(gethui)
+        if ok and h ~= nil then
+            candidates[#candidates + 1] = h
+        end
+    end
+    local okC, core = pcall(function()
+        return game:GetService("CoreGui")
+    end)
+    if okC and core ~= nil then
+        candidates[#candidates + 1] = core
+    end
+    local okP, pg = pcall(function()
+        return LocalPlayer:FindFirstChild("PlayerGui")
+    end)
+    if okP and pg ~= nil then
+        candidates[#candidates + 1] = pg
+    end
+    for _, parent in ipairs(candidates) do
+        local ok = pcall(function()
+            gui.Parent = parent
+        end)
+        if ok and gui.Parent ~= nil then
+            return parent
+        end
+    end
+    return nil
+end
+
+local function createStatus()
+    destroyStatus()
+    if CONFIG.statusGui == false then
+        return nil
+    end
+    pcall(function()
+        local gui = Instance.new("ScreenGui")
+        gui.Name = "VblAutoskipStatus"
+        gui.Enabled = true
+        gui.ResetOnSpawn = false
+        gui.IgnoreGuiInset = true
+        gui.DisplayOrder = 999999
+        pcall(function()
+            gui:SetAttribute(STATUS_ATTR, true)
+        end)
+        if pickStatusParent(gui) == nil then
+            return
+        end
+        local frame = Instance.new("Frame")
+        frame.Name = "Panel"
+        frame.Position = UDim2.new(0, 10, 0, 10)
+        frame.Size = UDim2.new(0, 340, 0, 96)
+        frame.BackgroundColor3 = Color3.fromRGB(14, 16, 22)
+        frame.BackgroundTransparency = 0.15
+        frame.BorderSizePixel = 0
+        frame.Parent = gui
+        local label = Instance.new("TextLabel")
+        label.Name = "Info"
+        label.BackgroundTransparency = 1
+        label.Position = UDim2.new(0, 8, 0, 5)
+        label.Size = UDim2.new(1, -16, 1, -10)
+        label.Font = Enum.Font.Gotham
+        label.TextSize = 12
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.TextYAlignment = Enum.TextYAlignment.Top
+        label.TextWrapped = true
+        label.TextColor3 = Color3.fromRGB(235, 240, 250)
+        label.Text = "VBL Autoskip " .. VERSION
+        label.Parent = frame
+        statusState.gui, statusState.label = gui, label
+    end)
+    return statusState.gui
+end
+
+local function setStatus(text)
+    local label = statusState.label
+    if not label or statusState.text == text then
+        return
+    end
+    statusState.text = text
+    pcall(function()
+        label.Text = text
+    end)
 end
 
 -- Whole-word match (non-alphanumeric boundaries on both sides).
@@ -270,24 +448,29 @@ local function countConnections(sig)
     return nil
 end
 
--- Returns true only when a real handler was invoked.
+-- Returns true only when a handler was actually invoked. Kalau getconnections
+-- tersedia dan DUA sinyal (MouseButton1Click & Activated) sama-sama 0 koneksi,
+-- balikin false supaya doAction jatuh ke tap di titik tombol.
 local function clickButton(btn)
     if not btn or not btn.Parent then
         return false
     end
     local clickSig = btn.MouseButton1Click
-    local clickCount = countConnections(clickSig)
-    if clickCount == nil then
-        -- no getconnections in this executor: trust firesignal
-        return fireEvent(clickSig)
-    end
-    if clickCount > 0 then
-        return fireEvent(clickSig)
-    end
     local actSig = btn.Activated
+    local clickCount = countConnections(clickSig)
     local actCount = countConnections(actSig)
-    if actCount and actCount > 0 then
-        return fireEvent(actSig)
+    if clickCount ~= nil and actCount ~= nil and clickCount == 0 and actCount == 0 then
+        return false
+    end
+    local first, second = clickSig, actSig
+    if clickCount ~= nil and actCount ~= nil and clickCount == 0 and actCount > 0 then
+        first, second = actSig, clickSig
+    end
+    if fireEvent(first) then
+        return true
+    end
+    if second ~= nil and second ~= first and fireEvent(second) then
+        return true
     end
     return false
 end
@@ -391,7 +574,7 @@ local function scanUi()
         local okGui, isGui = pcall(function()
             return d:IsA("GuiObject")
         end)
-        if okGui and isGui and isVisible(d) and not underTouchGui(d, pg) then
+        if okGui and isGui and isVisible(d) and not underTouchGui(d, pg) and not isAutoskipUi(d) then
             local isBtn = isButtonClass(d)
             local isTxt = isTextClass(d)
             if isBtn or isTxt then
@@ -486,7 +669,7 @@ local TUTORIAL_PHRASES = {
     "choose power", "coach taichou", "it dropped", "hit power", "click to continue",
     "click then", "try again", "tap anywhere",
 }
-local TUTORIAL_WORDS = { "serves", "sets", "spikes" }
+local TUTORIAL_WORDS = { "serves", "sets", "spikes", "tutorial", "coach" }
 
 -- Apakah layar ini jelas UI tutorial? (bukan match biasa / lobby)
 local function hasTutorialCue(entries, joined)
@@ -538,11 +721,14 @@ local function detectArea()
         end
     end
     local joined = table.concat(parts, " | ")
-    if countLobbyWords(joined) >= 4 then
-        return "lobby", joined
-    end
+    -- Sama seperti Python (ocr_classify): sinyal tutorial/skip dicek DULU, baru lobby.
+    -- Jadi layar tutorial yang kebetulan memuat kata lobby tetap dianggap tutorial,
+    -- dan di lobby murni tidak ada cue tutorial -> tetap "lobby".
     if hasTutorialCue(entries, joined) then
         return "tutorial", joined
+    end
+    if countLobbyWords(joined) >= 4 then
+        return "lobby", joined
     end
     return "other", joined
 end
@@ -836,7 +1022,23 @@ local API = {
     state = nil,
     area = nil,       -- hasil auto-deteksi area saat start: "tutorial" | "lobby" | "other"
     lastAction = nil,
+    stopReason = nil, -- "lobby" | "not_tutorial" | "timeout" | "stop"
+    lastError = nil,
+    heartbeat = wallTime(),
+    statusGui = nil,
 }
+
+local function statusText(area, state, lastAction, phase)
+    local lines = {}
+    lines[#lines + 1] = "VBL Autoskip " .. VERSION .. "  [" .. tostring(phase) .. "]"
+    lines[#lines + 1] = "area: " .. tostring(area or "?") .. "   state: " .. tostring(state or "-")
+    if lastAction then
+        lines[#lines + 1] = "aksi: " .. tostring(lastAction.desc) .. " -> " .. tostring(lastAction.how)
+    else
+        lines[#lines + 1] = "aksi: (belum ada)"
+    end
+    return table.concat(lines, "\n")
+end
 
 local function stopLoop()
     API.stopped = true
@@ -866,6 +1068,8 @@ local function iterate(ctx)
         log(string.format("[%05.1fs] TIMEOUT %.0f dtk tanpa sampai lobby. State terakhir: %s",
             elapsed, maxSeconds, tostring(ctx.lastState)))
         ctx.timedOut = true
+        API.stopReason = "timeout"
+        setStatus(statusText(API.area, API.state, API.lastAction, "berhenti: timeout"))
         return
     end
 
@@ -889,6 +1093,8 @@ local function iterate(ctx)
     if state == "lobby" then
         log(string.format("[%05.1fs] LOBBY terdeteksi - tutorial selesai.", elapsed))
         ctx.done = true
+        API.stopReason = "lobby"
+        setStatus(statusText(API.area, state, API.lastAction, "selesai: lobby"))
         return
     end
 
@@ -979,20 +1185,29 @@ local function iterate(ctx)
             end
         end
     end
+
+    setStatus(statusText(API.area, API.state, API.lastAction, "aktif"))
 end
 
 local function runLoop()
     local poll = math.max(0.05, tonumber(CONFIG.poll) or 0.25)
-    local startupWait = tonumber(CONFIG.startupWait) or 8
+    local startupWait = tonumber(CONFIG.startupWait) or 30
     local attempts = math.max(1, math.floor(startupWait / 0.5 + 0.5))
+
+    API.statusGui = createStatus()
 
     -- auto-deteksi area saat start: cuma jalan kalau layar sekarang area tutorial.
     -- Lobby / match / area lain -> berhenti tanpa aksi. "other" (mis. masih loading)
     -- ditunggu ulang tiap 0.5 dtk sampai startupWait habis.
     local area, sample = "other", ""
     for attempt = 1, attempts do
-        area, sample = detectArea()
-        if area ~= "other" then
+        API.heartbeat = wallTime()
+        setStatus(statusText(area, nil, nil, string.format("cek area %d/%d", attempt, attempts)))
+        local ok, a, s = pcall(detectArea)
+        if ok then
+            area, sample = a, s
+        end
+        if ok and area ~= "other" then
             break
         end
         if attempt < attempts then
@@ -1001,6 +1216,7 @@ local function runLoop()
     end
     API.area = area
     if area ~= "tutorial" then
+        API.stopReason = "not_tutorial"
         log(string.format("%s TIDAK jalan: area=%s (bukan area tutorial) - tidak ada aksi/tap.",
             VERSION, tostring(area)))
         if type(sample) == "string" and sample ~= "" then
@@ -1008,6 +1224,7 @@ local function runLoop()
         end
         API.running = false
         API.stopped = true
+        setStatus(statusText(area, nil, nil, "berhenti: bukan tutorial (" .. tostring(area) .. ")"))
         return
     end
 
@@ -1021,9 +1238,12 @@ local function runLoop()
     }
     log(string.format("%s aktif - area tutorial terdeteksi, auto-skip jalan (poll %.2fs). stop: getgenv().VblAutoskip.stop()",
         VERSION, poll))
+    setStatus(statusText(area, nil, nil, "aktif"))
     while not API.stopped and not ctx.done and not ctx.timedOut do
+        API.heartbeat = wallTime()
         local ok, err = pcall(iterate, ctx)
         if not ok then
+            API.lastError = tostring(err)
             log("error: " .. tostring(err))
         end
         if ctx.done or ctx.timedOut then
@@ -1032,13 +1252,32 @@ local function runLoop()
         task.wait(poll)
     end
     API.running = false
-    if not ctx.done and not ctx.timedOut then
+    API.heartbeat = wallTime()
+    if ctx.done then
+        API.stopReason = API.stopReason or "lobby"
+        setStatus(statusText(API.area, API.state, API.lastAction, "selesai: lobby"))
+        if CONFIG.statusHideOnDone ~= false and statusState.gui ~= nil and type(task.delay) == "function" then
+            task.delay(6, function()
+                if statusState.gui ~= nil then
+                    pcall(function()
+                        statusState.gui.Enabled = false
+                    end)
+                end
+            end)
+        end
+    elseif ctx.timedOut then
+        API.stopReason = "timeout"
+        setStatus(statusText(API.area, API.state, API.lastAction, "berhenti: timeout"))
+    else
+        API.stopReason = "stop"
         log("dihentikan (stop).")
+        setStatus(statusText(API.area, API.state, API.lastAction, "dihentikan (stop)"))
     end
 end
 
 API.stop = stopLoop
 API.dump = dumpUi
+API.destroyStatus = destroyStatus
 API.classify = function()
     local state, action, info = classify()
     return state, action, info
@@ -1050,3 +1289,6 @@ end
 
 env.VblAutoskip = API
 task.spawn(runLoop)
+end
+
+main()
