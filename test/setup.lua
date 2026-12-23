@@ -233,4 +233,61 @@ function MOCK.closeSkipDialog()
     guis.skipdlg.Enabled = false
 end
 
-MOCK.setPhase("serve")
+-- match HUD (non-tutorial, non-lobby area): HOME/AWAY score, BUMP/SET/DIVE, RETURN TO LOBBY
+local matchGui = makeGui("match", "MatchHud")
+inst("TextLabel", { Name = "Home", Text = "HOME", Parent = matchGui })
+inst("TextLabel", { Name = "Score", Text = "0 - 15", Parent = matchGui })
+inst("TextLabel", { Name = "Away", Text = "AWAY", Parent = matchGui })
+inst("TextButton", { Name = "Bump", Text = "BUMP", Parent = matchGui })
+inst("TextButton", { Name = "SetMid", Text = "SET", Parent = matchGui })
+inst("TextButton", { Name = "Dive", Text = "DIVE", Parent = matchGui })
+inst("TextButton", { Name = "ReturnLobby", Text = "RETURN TO LOBBY", Parent = matchGui })
+inst("TextLabel", { Name = "TipMatch", Text = "TIP: The receiving team can't block or spike a serve.", Parent = matchGui })
+
+-- tutorial arena: main bareng bot tutorial -> HUD match + perintah Coach Taichou random.
+-- Ada tombol HUD BUMP / SET / DIVE; yang diklik harus yang diperintah coach.
+local function addHudButtons(g, prefix)
+    for _, d in ipairs({ { "Bump", "BUMP" }, { "Set", "SET" }, { "Dive", "DIVE" } }) do
+        local b = inst("TextButton", { Name = d[1], Text = d[2], Parent = g })
+        b.MouseButton1Click:Connect(function()
+            MOCK.clicks[#MOCK.clicks + 1] = (prefix or "") .. string.lower(d[2])
+        end)
+    end
+end
+
+local function makeBotMatch(key, name, line, prefix)
+    local g = makeGui(key, name)
+    inst("TextLabel", { Name = "Home", Text = "HOME", Parent = g })
+    inst("TextLabel", { Name = "Score", Text = "0 - 3", Parent = g })
+    inst("TextLabel", { Name = "Away", Text = "AWAY", Parent = g })
+    inst("TextLabel", { Name = "Speaker", Text = "COACH TAICHOU", Parent = g })
+    inst("TextLabel", { Name = "Line", Text = line, Parent = g })
+    inst("TextButton", { Name = "ReturnLobby", Text = "RETURN TO LOBBY", Parent = g })
+    addHudButtons(g, prefix)
+end
+
+makeBotMatch("botmatch_bump", "TutorialBotMatchBump", "BUMP! Get under the ball and bump it back.", "")
+makeBotMatch("botmatch_set", "TutorialBotMatchSet", "SET! Set it high for your teammate.", "s_")
+makeBotMatch("botmatch_dive", "TutorialBotMatchDive", "DIVE! It is going short, dive for it.", "d_")
+
+-- Coach Taichou ngobrol tanpa kata perintah -> tap dialog buat lanjut
+local coachIntroGui = makeGui("coachintro", "CoachIntro")
+inst("TextLabel", { Name = "Speaker", Text = "COACH TAICHOU", Parent = coachIntroGui })
+inst("TextLabel", { Name = "Line", Text = "Welcome to the court! Let me show you around first.", Parent = coachIntroGui })
+
+-- continue prompt with a real NEXT button (instructions panel)
+local nextGui = makeGui("continuebtn", "InstructionsPanel")
+inst("TextLabel", { Name = "Head", Text = "INSTRUCTIONS", Parent = nextGui })
+inst("TextLabel", { Name = "Body", Text = "Click NEXT to continue", Parent = nextGui })
+local nextBtn = inst("TextButton", {
+    Name = "NextButton",
+    Text = "NEXT",
+    AbsolutePosition = vec(240, 400),
+    AbsoluteSize = vec(90, 40),
+    Parent = nextGui,
+})
+nextBtn.MouseButton1Click:Connect(function()
+    MOCK.clicks[#MOCK.clicks + 1] = "nextbtn"
+end)
+
+MOCK.setPhase(MOCK.initialPhase or "serve")

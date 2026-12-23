@@ -180,9 +180,79 @@ MOCK.step(1)
 check(V.state == "continue_prompt", "continue prompt detected", tostring(V.state))
 check(#MOCK.taps == 1 and MOCK.taps[1].x == 640 and MOCK.taps[1].y == 360, "tap center to continue", tapsAsText())
 
+print("\n== continue prompt with NEXT button ==")
+MOCK.setPhase("continuebtn")
+MOCK.time = 102
+MOCK.taps = {}
+MOCK.clicks = {}
+MOCK.step(1)
+check(V.state == "continue_prompt", "continue prompt (NEXT button) detected", tostring(V.state))
+check(#MOCK.clicks == 1 and MOCK.clicks[1] == "nextbtn", "NEXT button clicked", table.concat(MOCK.clicks, ","))
+check(#MOCK.taps == 0, "no center tap when NEXT button exists", tapsAsText())
+
+print("\n== coach intro (dialog without command word) ==")
+MOCK.setPhase("coachintro")
+MOCK.time = 105
+MOCK.taps = {}
+MOCK.clicks = {}
+MOCK.step(1)
+check(V.state == "coach_dialog", "coach intro -> coach_dialog", tostring(V.state))
+check(#MOCK.taps == 1 and MOCK.taps[1].x == 640 and MOCK.taps[1].y == 470, "tap dialog to advance", tapsAsText())
+check(#MOCK.clicks == 0, "nothing clicked in coach intro", table.concat(MOCK.clicks, ","))
+
+print("\n== tutorial bot match: BUMP command ==")
+MOCK.setPhase("botmatch_bump")
+MOCK.time = 110
+MOCK.clicks = {}
+MOCK.taps = {}
+MOCK.step(1)
+check(V.state == "bump_task", "bump task detected", tostring(V.state))
+check(#MOCK.clicks == 1 and MOCK.clicks[1] == "bump", "BUMP button clicked", table.concat(MOCK.clicks, ","))
+check(#MOCK.taps == 0, "no fallback tap when BUMP button exists", tapsAsText())
+MOCK.time = 110.5
+MOCK.step(1)
+check(#MOCK.clicks == 1, "bump cooldown holds", #MOCK.clicks)
+MOCK.time = 112
+MOCK.step(1)
+check(#MOCK.clicks == 2, "bump clicks again after cooldown", #MOCK.clicks)
+
+print("\n== tutorial bot match: SET command ==")
+MOCK.setPhase("botmatch_set")
+MOCK.time = 115
+MOCK.clicks = {}
+MOCK.taps = {}
+MOCK.step(1)
+check(V.state == "set_task", "set task detected in arena", tostring(V.state))
+check(#MOCK.clicks == 1 and MOCK.clicks[1] == "s_set", "HUD SET button clicked", table.concat(MOCK.clicks, ","))
+check(#MOCK.taps == 0, "no fallback tap when HUD SET exists", tapsAsText())
+
+print("\n== tutorial bot match: DIVE command ==")
+MOCK.setPhase("botmatch_dive")
+MOCK.time = 120
+MOCK.clicks = {}
+MOCK.taps = {}
+MOCK.step(1)
+check(V.state == "dive_task", "dive task detected", tostring(V.state))
+check(#MOCK.clicks == 1 and MOCK.clicks[1] == "d_dive", "DIVE button clicked", table.concat(MOCK.clicks, ","))
+check(#MOCK.taps == 0, "no fallback tap when DIVE button exists", tapsAsText())
+
+print("\n== real match HUD: wait quietly ==")
+MOCK.setPhase("match")
+MOCK.time = 130
+MOCK.clicks = {}
+MOCK.taps = {}
+MOCK.step(1)
+check(V.state == "match", "match state detected", tostring(V.state))
+check(V.running == true, "loop keeps running in match", tostring(V.running))
+check(#MOCK.clicks == 0 and #MOCK.taps == 0, "no click/tap in match", tapsAsText())
+MOCK.time = 160
+MOCK.step(1)
+check(V.state == "match", "still match", tostring(V.state))
+check(#MOCK.clicks == 0 and #MOCK.taps == 0, "no nudge tap in match after long wait", tapsAsText())
+
 print("\n== lobby ==")
 MOCK.setPhase("lobby")
-MOCK.time = 110
+MOCK.time = 170
 MOCK.taps = {}
 MOCK.clicks = {}
 MOCK.step(1)

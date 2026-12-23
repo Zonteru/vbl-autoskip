@@ -1,6 +1,11 @@
 # run.ps1 - run vbl_autoskip.lua against the mock datamodel and assert behaviour.
-#   .\run.ps1
+#   .\run.ps1                      full drive.lua suite (starts in "serve" tutorial phase)
+#   .\run.ps1 -Scenario lobby      scenario_lobby.lua + scenario_lobby_drive.lua
 # exit code 0 = all checks passed.
+
+param(
+    [string]$Scenario = ""
+)
 
 $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -19,15 +24,27 @@ if (-not (Test-Path $exe)) {
 
 $files = @(
     (Join-Path $here "mock.lua"),
-    (Join-Path $here "setup.lua"),
-    $script,
-    (Join-Path $here "drive.lua")
+    (Join-Path $here "setup.lua")
 )
+if ($Scenario -ne "") {
+    $pre = Join-Path $here ("scenario_" + $Scenario + ".lua")
+    if (Test-Path $pre) { $files += $pre }
+}
+$files += $script
+if ($Scenario -ne "") {
+    $driveFile = Join-Path $here ("scenario_" + $Scenario + "_drive.lua")
+    if (-not (Test-Path $driveFile)) { $driveFile = Join-Path $here "drive.lua" }
+} else {
+    $driveFile = Join-Path $here "drive.lua"
+}
+$files += $driveFile
+
 $text = ""
 foreach ($f in $files) {
     $text += (Get-Content $f -Raw) + "`n`n"
 }
-$all = Join-Path $env:TEMP "vbl_autoskip_all.lua"
+$tag = if ($Scenario -eq "") { "base" } else { $Scenario }
+$all = Join-Path $env:TEMP ("vbl_autoskip_all_" + $tag + ".lua")
 [System.IO.File]::WriteAllText($all, $text, (New-Object System.Text.UTF8Encoding($false)))
 
 & $exe $all

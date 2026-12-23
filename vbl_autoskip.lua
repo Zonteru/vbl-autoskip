@@ -6,13 +6,25 @@
         loadstring(game:HttpGet("https://raw.githubusercontent.com/Zonteru/vbl-autoskip/main/vbl_autoskip.lua"))()
 
     How it works (loop every CONFIG.poll seconds, reads the game's own PlayerGui):
+        * START: auto-detects the area first. Only runs if the current screen is the
+          tutorial (tutorial texts/dialog/cutscene/hint detected). In lobby / match /
+          any other area the script does nothing at all and stops
+          (API.area = "lobby"/"other").
         * confirm dialog "Head straight to a real match?"  -> click its orange SKIP button
           (never KEEP PLAYING, never the dialog title / the banner behind it)
         * "SKIP TUTORIAL" banner button / "PRESS ANY BUTTON TO SKIP" -> press it (or tap screen center)
-        * CHOOSE POWER / SERVES x/3 / TOSS                    -> click the TOSS button
-        * "It dropped! ... set it." / SETS x/3                -> click the SET button
-        * SPIKE / SPIKES x/3                                  -> tap JUMP (TouchGui JumpButton / Humanoid.Jump)
-        * other Coach Taichou dialog / "tap anywhere" prompts -> tap the dialog / center
+        * the tutorial flow is random, so the script follows whatever Coach Taichou /
+          the hint pill says. First command word in the instruction text wins:
+            TOSS / SERVE x/3 / CHOOSE POWER        -> click TOSS button
+            BUMP / DIVE / SET / SPIKE (match HUD)  -> click the matching action button
+            "It dropped! ... set it." / SETS x/3   -> click SET button
+            SPIKE / JUMP / SPIKES x/3              -> tap JUMP (TouchGui JumpButton / Humanoid.Jump)
+          the real button on screen is clicked when found (by text/name in PlayerGui);
+          otherwise a reference tap point is used.
+        * coach dialog / "tap anywhere" / "CLICK TO CONTINUE" / NEXT -> click the
+          NEXT/OK/CONTINUE button if present, else tap dialog / center
+        * real match HUD (HOME - AWAY, BUMP SET DIVE, RETURN TO LOBBY, no tutorial text)
+          -> wait quietly, no taps, until lobby
         * lobby UI (Play, Abilities, Styles, Shop, ...)       -> done, script stops by itself
 
     Live skip flow on Volleyball Legends (verified on MuMu bot 2, 2026-12-20):
@@ -22,7 +34,9 @@
 
     Console controls (executor):
         getgenv().VblAutoskip.state     -- last detected state
+        getgenv().VblAutoskip.area      -- area detected at start: "tutorial" | "lobby" | "other"
         getgenv().VblAutoskip.dump()    -- print every text/button the script can see
+        getgenv().VblAutoskip.detectArea() -- cek area sekarang tanpa aksi ("tutorial"/"lobby"/"other", sample text)
         getgenv().VblAutoskip.stop()    -- stop the loop
     Optional overrides before loadstring:
         getgenv().VblAutoskipConfig = { poll = 0.25, maxSeconds = 600, verbose = true }
@@ -34,12 +48,15 @@ local CONFIG = {
     maxSeconds = 600,            -- 0 = no timeout
     tossCooldown = 6.0,
     setCooldown = 2.0,
+    bumpCooldown = 1.2,
+    diveCooldown = 1.2,
     spikeCooldown = 1.4,         -- JUMP -> stay airborne -> auto spike
     skipCooldown = 1.0,
     confirmCooldown = 1.2,       -- tombol SKIP oranye di dialog konfirmasi
     dialogCooldown = 1.5,
     unknownNudgeAfter = 12.0,    -- unknown state for this long -> tap dialog once in a while
     nudgeCooldown = 5.0,
+    startupWait = 8.0,           -- auto-deteksi area saat start: tunggu UI tutorial max sekian detik
     verbose = false,
 }
 
@@ -48,8 +65,10 @@ local BASE_W, BASE_H = 1280, 720   -- reference layout (screenshots were 1280x72
 
 -- Reference tap points on the 1280x720 layout (scaled to the real viewport).
 local POINT = {
-    toss = { 634, 658 },     -- TOSS button (bottom center, serve phase)
-    set = { 634, 655 },      -- SET button (bottom center, set phase)
+    toss = { 634, 658 },     -- TOSS button (serve phase)
+    set = { 634, 655 },      -- SET button (bottom center, set phase / match HUD)
+    bump = { 543, 670 },     -- BUMP button (match HUD: BUMP / SET / DIVE)
+    dive = { 743, 670 },     -- DIVE button (match HUD: BUMP / SET / DIVE)
     jump = { 1150, 650 },    -- JUMP button (bottom right, spike phase)
     center = { 640, 360 },   -- screen center (skip cutscene)
     dialog = { 640, 470 },   -- Coach Taichou dialog box
@@ -61,6 +80,31 @@ local CONTINUE_WORDS = { "continue", "tap anywhere", "next", "got it" }
 local LOBBY_WORDS = {
     "play", "abilities", "ability", "styles", "style",
     "inventory", "shop", "career", "clan", "settings",
+}
+
+-- Kata perintah (whole word) -> jenis aksi. Dipakai buat mengikuti perintah
+-- Coach Taichou / hint pill yang sifatnya random ("BUMP!", "TOSS then JUMP
+-- then SPIKE to serve", "It dropped! ... set it.", "SPIKES 2/3", dst).
+local COMMAND_WORDS = {
+    toss = "toss", serve = "toss", serves = "toss",
+    bump = "bump", bumps = "bump", pass = "bump",
+    set = "set", sets = "set",
+    jump = "jump", spike = "jump", spikes = "jump", block = "jump",
+    dive = "dive", dives = "dive",
+}
+
+-- cmd -> state/action/titik fallback/tombol yang dicari/durasi cooldown
+local COMMANDS = {
+    toss = { state = "serve_task", action = "tap_toss", point = POINT.toss, button = "toss",
+        cooldownKey = "tossCooldown", label = "TOSS" },
+    bump = { state = "bump_task", action = "tap_bump", point = POINT.bump, button = "bump",
+        cooldownKey = "bumpCooldown", label = "BUMP" },
+    set = { state = "set_task", action = "tap_set", point = POINT.set, button = "set",
+        cooldownKey = "setCooldown", label = "SET" },
+    jump = { state = "spike_task", action = "tap_jump", point = POINT.jump, button = "jump",
+        cooldownKey = "spikeCooldown", label = "JUMP/SPIKE" },
+    dive = { state = "dive_task", action = "tap_dive", point = POINT.dive, button = "dive",
+        cooldownKey = "diveCooldown", label = "DIVE" },
 }
 
 local Players = game:GetService("Players")
@@ -418,6 +462,91 @@ local function findButtonByWord(entries, word)
     return best and best.obj or nil
 end
 
+-- Kata perintah pertama (paling kiri) dalam sebuah teks -> jenis aksi.
+-- "TOSS then JUMP then SPIKE to serve" -> "toss"; "SPIKES 2/3" -> "jump".
+local function firstCommand(text)
+    if type(text) ~= "string" or text == "" then
+        return nil
+    end
+    local lower = string.lower(text)
+    local bestPos, bestCmd = nil, nil
+    for word, cmd in pairs(COMMAND_WORDS) do
+        local s = lower:find("%f[%w]" .. word .. "%f[%W]")
+        if s ~= nil and (bestPos == nil or s < bestPos) then
+            bestPos, bestCmd = s, cmd
+        end
+    end
+    return bestCmd
+end
+
+-- Kata/frasa yang cuma muncul di area tutorial (dipakai buat auto-deteksi area
+-- saat script start: kalau bukan area tutorial, script tidak jalan sama sekali).
+local TUTORIAL_PHRASES = {
+    "skip tutorial", "head straight", "keep playing", "press any button",
+    "choose power", "coach taichou", "it dropped", "hit power", "click to continue",
+    "click then", "try again", "tap anywhere",
+}
+local TUTORIAL_WORDS = { "serves", "sets", "spikes" }
+
+-- Apakah layar ini jelas UI tutorial? (bukan match biasa / lobby)
+local function hasTutorialCue(entries, joined)
+    for _, p in ipairs(TUTORIAL_PHRASES) do
+        if joined:find(p, 1, true) ~= nil then
+            return true
+        end
+    end
+    for _, w in ipairs(TUTORIAL_WORDS) do
+        if hasWord(joined, w) then
+            return true
+        end
+    end
+    -- tombol / tulisan SKIP apa pun (banner SKIP TUTORIAL, tombol SKIP, cutscene)
+    if hasWord(joined, "skip") then
+        return true
+    end
+    -- hint pill: "... then ..." + kata aksi (mis. "TOSS then JUMP then SPIKE to serve")
+    if joined:find(" then ", 1, true) ~= nil and firstCommand(joined) ~= nil then
+        return true
+    end
+    -- judul fase: label lepas (bukan tombol / isi tombol) yang isinya persis satu kata aksi
+    for _, e in ipairs(entries) do
+        if not e.tip and not e.isButton and e.text ~= "" and COMMAND_WORDS[e.text] ~= nil
+            and e.text:find(" ", 1, true) == nil and nearestButton(e.obj) == nil then
+            return true
+        end
+    end
+    return false
+end
+
+local function countLobbyWords(joined)
+    local hits = 0
+    for _, w in ipairs(LOBBY_WORDS) do
+        if hasWord(joined, w) then
+            hits = hits + 1
+        end
+    end
+    return hits
+end
+
+-- Returns "tutorial" | "lobby" | "other", plus teks yang terlihat (buat log).
+local function detectArea()
+    local entries = scanUi()
+    local parts = {}
+    for _, e in ipairs(entries) do
+        if not e.tip and e.text ~= "" then
+            parts[#parts + 1] = e.text
+        end
+    end
+    local joined = table.concat(parts, " | ")
+    if countLobbyWords(joined) >= 4 then
+        return "lobby", joined
+    end
+    if hasTutorialCue(entries, joined) then
+        return "tutorial", joined
+    end
+    return "other", joined
+end
+
 -- Returns state, action, info
 local function classify()
     local entries = scanUi()
@@ -496,45 +625,90 @@ local function classify()
     end
 
     -- 2) lobby -> finished (Play, Abilities, Styles, Inventory, Shop, Career, Clan, Settings)
-    local lobbyHits = 0
-    for _, w in ipairs(LOBBY_WORDS) do
-        if hasWord(joined, w) then
-            lobbyHits = lobbyHits + 1
-        end
-    end
-    if lobbyHits >= 4 then
+    if countLobbyWords(joined) >= 4 then
         return "lobby", nil, {}
     end
 
-    -- 3) serve phase (CHOOSE POWER / SERVES x/3 / TOSS button)
-    if joined:find("choose power", 1, true) ~= nil or hasWord(joined, "serves")
-        or hasWord(joined, "toss") then
-        return "serve_task", "tap_toss", { btn = findButtonByWord(entries, "toss") }
+    -- 3) perintah Coach Taichou / tugas tutorial (random: serve, set, spike, bump, dive, jump)
+    --    Kata perintah pertama di teks instruksi yang menang, contoh:
+    --      "SERVES 1/3 | CHOOSE POWER | Click then TOSS ..."   -> toss
+    --      "It dropped! Stand on the spot and set it."         -> set
+    --      "SPIKES 2/3 | SPIKE | JUMP then SPIKE to spike"     -> jump
+    --      "BUMP! Get under the ball"                          -> bump
+    --    Teks instruksi = label lepas (bukan tombol / bukan isi tombol), jadi label
+    --    tombol HUD (BUMP/SET/DIVE) tidak ikut kebaca sebagai perintah.
+    local cmdKind = nil
+    do
+        local instr = {}
+        for _, e in ipairs(entries) do
+            if not e.tip and not e.isButton and e.text ~= "" and nearestButton(e.obj) == nil then
+                instr[#instr + 1] = e.text
+            end
+        end
+        cmdKind = firstCommand(table.concat(instr, " | "))
+    end
+    if cmdKind ~= nil and COMMANDS[cmdKind] ~= nil then
+        local c = COMMANDS[cmdKind]
+        local btn = nil
+        if c.action ~= "tap_jump" then
+            btn = findButtonByWord(entries, c.button)
+        end
+        -- Sinyal kuat bahwa perintah ini memang tugas aktif (bukan cuma coach ngobrol
+        -- "ayo serve!"): counter (SERVES/SETS/SPIKES), judul fase (TOSS/SPIKE/...),
+        -- atau frasa khas (CHOOSE POWER / HIT POWER / It dropped).
+        local strong = false
+        for _, e in ipairs(entries) do
+            if not e.tip and e.text ~= "" and nearestButton(e.obj) == nil then
+                if (cmdKind == "toss" and hasWord(e.text, "serves"))
+                    or (cmdKind == "set" and hasWord(e.text, "sets"))
+                    or (cmdKind == "jump" and hasWord(e.text, "spikes"))
+                    or (not e.isButton and e.text:find(" ", 1, true) == nil
+                        and COMMAND_WORDS[e.text] == cmdKind)
+                    or (cmdKind == "toss" and (e.text:find("choose power", 1, true) ~= nil
+                        or e.text:find("hit power", 1, true) ~= nil))
+                    or (cmdKind == "set" and e.text:find("it dropped", 1, true) ~= nil) then
+                    strong = true
+                    break
+                end
+            end
+        end
+        -- Spike/jump selalu bisa (JumpButton/Humanoid ada). Perintah lain cuma
+        -- dijalankan kalau tombolnya kelihatan atau ada sinyal kuat; kalau tidak,
+        -- biar jatuh ke penanganan dialog coach di bawah (tap dialog buat lanjut).
+        if btn ~= nil or c.action == "tap_jump" or strong then
+            return c.state, c.action, { btn = btn, cmd = cmdKind }
+        end
     end
 
-    -- 4) set phase ("It dropped! Stand on the spot and set it." / SETS x/3)
-    if joined:find("it dropped", 1, true) ~= nil or hasWord(joined, "sets") then
-        return "set_task", "tap_set", { btn = findButtonByWord(entries, "set") }
+    -- 4) HUD match / arena (HOME - AWAY, BUMP SET DIVE, RETURN TO LOBBY) tanpa teks
+    --    tutorial -> tunggu sampai lobby, jangan tap apa pun.
+    local isMatch = (hasWord(joined, "home") and hasWord(joined, "away"))
+        or joined:find("return to lobby", 1, true) ~= nil
+        or (hasWord(joined, "bump") and hasWord(joined, "dive"))
+    if isMatch and not hasTutorialCue(entries, joined) then
+        return "match", nil, {}
     end
 
-    -- 5) spike phase (SPIKE / SPIKES x/3)
-    if hasWord(joined, "spike") or hasWord(joined, "spikes") then
-        return "spike_task", "tap_jump", {}
-    end
-
-    -- 6) any other Coach Taichou dialog
+    -- 5) Coach Taichou dialog lain (intro / ngobrol tanpa perintah aksi)
     if joined:find("taichou", 1, true) ~= nil or joined:find("coach", 1, true) ~= nil then
         return "coach_dialog", "tap_dialog", {}
     end
 
-    -- 7) generic continue prompt
+    -- 6) generic continue prompt (klik tombol NEXT/OK/CONTINUE kalau ada, kalau tidak tap tengah)
     for _, w in ipairs(CONTINUE_WORDS) do
         if joined:find(w, 1, true) ~= nil then
-            return "continue_prompt", "tap_center", {}
+            local cbtn = nil
+            for _, wd in ipairs({ "continue", "next", "ok", "got it" }) do
+                cbtn = findButtonByWord(entries, wd)
+                if cbtn ~= nil then
+                    break
+                end
+            end
+            return "continue_prompt", "tap_center", { btn = cbtn }
         end
     end
 
-    -- 8) nothing readable -> loading / black screen
+    -- 7) nothing readable -> loading / black screen
     if usable == 0 then
         return "transition", nil, {}
     end
@@ -660,6 +834,7 @@ local API = {
     running = true,
     stopped = false,
     state = nil,
+    area = nil,       -- hasil auto-deteksi area saat start: "tutorial" | "lobby" | "other"
     lastAction = nil,
 }
 
@@ -756,6 +931,18 @@ local function iterate(ctx)
         cooldown = CONFIG.spikeCooldown
         px, py = POINT.jump[1], POINT.jump[2]
         desc = "tap JUMP/SPIKE"
+    elseif action == "tap_bump" then
+        key = "tap_bump"
+        cooldown = tonumber(CONFIG.bumpCooldown) or 1.2
+        btn = info.btn
+        px, py = POINT.bump[1], POINT.bump[2]
+        desc = "tekan BUMP"
+    elseif action == "tap_dive" then
+        key = "tap_dive"
+        cooldown = tonumber(CONFIG.diveCooldown) or 1.2
+        btn = info.btn
+        px, py = POINT.dive[1], POINT.dive[2]
+        desc = "tekan DIVE"
     elseif action == "tap_dialog" then
         key = "tap_dialog"
         cooldown = CONFIG.dialogCooldown
@@ -764,8 +951,13 @@ local function iterate(ctx)
     elseif action == "tap_center" then
         key = "tap_center"
         cooldown = CONFIG.skipCooldown
+        btn = info.btn
         px, py = POINT.center[1], POINT.center[2]
-        desc = "tap tengah layar (lanjut)"
+        if btn then
+            desc = "tekan tombol lanjut (" .. tostring(btn.Name) .. ")"
+        else
+            desc = "tap tengah layar (lanjut)"
+        end
     elseif state == "unknown" and ctx.unknownSince ~= nil
         and (now - ctx.unknownSince) >= (tonumber(CONFIG.unknownNudgeAfter) or 12) then
         key = "nudge"
@@ -791,6 +983,34 @@ end
 
 local function runLoop()
     local poll = math.max(0.05, tonumber(CONFIG.poll) or 0.25)
+    local startupWait = tonumber(CONFIG.startupWait) or 8
+    local attempts = math.max(1, math.floor(startupWait / 0.5 + 0.5))
+
+    -- auto-deteksi area saat start: cuma jalan kalau layar sekarang area tutorial.
+    -- Lobby / match / area lain -> berhenti tanpa aksi. "other" (mis. masih loading)
+    -- ditunggu ulang tiap 0.5 dtk sampai startupWait habis.
+    local area, sample = "other", ""
+    for attempt = 1, attempts do
+        area, sample = detectArea()
+        if area ~= "other" then
+            break
+        end
+        if attempt < attempts then
+            task.wait(0.5)
+        end
+    end
+    API.area = area
+    if area ~= "tutorial" then
+        log(string.format("%s TIDAK jalan: area=%s (bukan area tutorial) - tidak ada aksi/tap.",
+            VERSION, tostring(area)))
+        if type(sample) == "string" and sample ~= "" then
+            log("  teks terlihat: " .. sample:sub(1, 140))
+        end
+        API.running = false
+        API.stopped = true
+        return
+    end
+
     local ctx = {
         t0 = nowTime(),
         lastAction = {},
@@ -799,7 +1019,7 @@ local function runLoop()
         done = false,
         timedOut = false,
     }
-    log(string.format("%s aktif - auto-skip tutorial (poll %.2fs). stop: getgenv().VblAutoskip.stop()",
+    log(string.format("%s aktif - area tutorial terdeteksi, auto-skip jalan (poll %.2fs). stop: getgenv().VblAutoskip.stop()",
         VERSION, poll))
     while not API.stopped and not ctx.done and not ctx.timedOut do
         local ok, err = pcall(iterate, ctx)
@@ -822,6 +1042,10 @@ API.dump = dumpUi
 API.classify = function()
     local state, action, info = classify()
     return state, action, info
+end
+API.detectArea = function()
+    local area, sample = detectArea()
+    return area, sample
 end
 
 env.VblAutoskip = API

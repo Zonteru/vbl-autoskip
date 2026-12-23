@@ -10,14 +10,24 @@ Cara kerja singkat:
   * Loop: screenshot display itu -> klasifikasi state tutorial -> tap tombol yang sesuai.
 
 Yang ditangani:
+  * Auto-deteksi area saat start: kalau layar sekarang BUKAN area tutorial (lobby,
+    match, atau layar lain) -> script berhenti tanpa tap/click apa pun (exit 4).
+    Kalau area tutorial (termasuk dialog konfirmasi / cutscene skip) -> langsung jalan.
   * Tombol/tulisan "SKIP" atau layar "PRESS ANY BUTTON TO SKIP" -> auto tap.
-  * Tombol "SKIP TUTORIAL" (pojok kanan atas) -> tap, lalu dialog konfirmasi
+  * Tombol "SKIP TUTORIAL" (pojok kanan atas / tengah atas) -> tap, lalu dialog konfirmasi
     "Head straight to a real match?" -> tap tombol SKIP oranye (bukan KEEP PLAYING).
-  * Tugas tutorial kalau tombol skip tidak muncul:
-      - CHOOSE POWER / TOSS (serve)       -> tap TOSS
+  * Tugas tutorial random - script mengikuti perintah Coach Taichou / hint pill
+    (kata perintah pertama di teks instruksi menang):
+      - TOSS / SERVE x/3 / CHOOSE POWER        -> tap TOSS
+      - BUMP / DIVE / SET / SPIKE di HUD match -> tap tombol aksinya
+        (BUMP/SET/DIVE lewat OCR kalau templatenya tidak cocok)
       - "It dropped! Stand on the spot and set it." / SETS x/3 -> tap SET
-      - SPIKE / SPIKES x/3                -> tap JUMP (di udara jadi spike, 1 tap = 1 spike)
-      - dialog Coach Taichou lain         -> tap kotak dialog untuk lanjut
+      - SPIKE / SPIKES x/3 / JUMP              -> tap JUMP (1 tap = 1 spike)
+      - dialog Coach Taichou / "tap anywhere" / "CLICK TO CONTINUE" / NEXT
+                                               -> tap prompt/tombolnya
+  * Cutscene awal ("PRESS ANY BUTTON TO SKIP") dan banner "SKIP TUTORIAL" -> tap.
+  * Layar HUD match biasa (HOME - AWAY, BUMP/SET/DIVE, RETURN TO LOBBY) tanpa
+    teks tutorial -> diam menunggu sampai lobby (tidak tap apa pun).
   * Selesai kalau layar lobby utama terdeteksi (tombol Play muncul).
 
 Dependensi: opencv-python, numpy, pillow.  Opsional: winsdk (OCR Windows untuk
@@ -67,6 +77,8 @@ COACH_T = 0.78
 # Koordinat di layar 1280x720 (landscape), sudah diuji di MuMu Android 15 (1280x720).
 POINT_TOSS = (634, 658)     # tombol TOSS (bawah tengah, fase serve)
 POINT_SET = (634, 655)      # tombol SET / Shift (bawah tengah, fase set)
+POINT_BUMP = (543, 670)     # tombol BUMP (HUD match: BUMP / SET / DIVE)
+POINT_DIVE = (743, 670)     # tombol DIVE (HUD match: BUMP / SET / DIVE)
 POINT_JUMP = (1150, 650)    # tombol JUMP besar (kanan bawah, fase spike)
 POINT_CENTER = (640, 360)   # tengah layar (skip cutscene)
 POINT_DIALOG = (640, 470)   # kotak dialog Coach Taichou
@@ -77,9 +89,56 @@ ACTIONS = {
     "tap_center": (POINT_CENTER, 1.0, "tap tengah layar (skip cutscene)"),
     "tap_toss": (POINT_TOSS, 6.0, "tap TOSS"),
     "tap_set": (POINT_SET, 2.0, "tap SET"),
+    "tap_bump": (POINT_BUMP, 1.2, "tap BUMP"),
+    "tap_dive": (POINT_DIVE, 1.2, "tap DIVE"),
     "tap_jump": (POINT_JUMP, 1.4, "tap JUMP/SPIKE"),
     "tap_dialog": (POINT_DIALOG, 1.5, "tap dialog coach"),
 }
+
+# State yang cuma ada di area tutorial. Script hanya mau jalan kalau salah satu
+# state ini (atau teks SKIP/CONTINUE/perintah via OCR) terbaca saat start; kalau
+# layar sudah lobby / match / area lain, script berhenti tanpa aksi apa pun.
+TUTORIAL_STATES = (
+    "skip_confirm", "skip_prompt", "skip_button",
+    "serve_task", "set_task", "spike_task",
+    "bump_task", "dive_task",
+    "coach_dialog", "continue_prompt",
+)
+EXIT_NOT_TUTORIAL = 4    # exit code: start di area bukan tutorial (tidak ada aksi)
+
+
+def area_of(cl):
+    """'tutorial' / 'lobby' / 'other' dari hasil classify (termasuk hasil OCR)."""
+    if cl.state == "lobby":
+        return "lobby"
+    if cl.state in TUTORIAL_STATES:
+        return "tutorial"
+    return "other"
+
+
+def run_area_gate(classify_once, wait_seconds, sleep_fn=time.sleep, now_fn=time.time, poll=0.5):
+    """Auto-deteksi area saat start.
+
+    classify_once() -> Classified | None (None = frame gagal diambil).
+    Return (area, state): area 'tutorial' | 'lobby' | 'other'.
+    'tutorial' / 'lobby' langsung dikembalikan; 'other' (loading/unknown) diulang
+    tiap poll detik sampai wait_seconds habis.
+    """
+    deadline = now_fn() + max(0.0, wait_seconds)
+    area, state = "other", None
+    while True:
+        try:
+            cl = classify_once()
+        except Exception:
+            cl = None
+        if cl is not None:
+            state = cl.state
+            area = area_of(cl)
+            if area != "other":
+                return area, state
+        if now_fn() >= deadline:
+            return area, state
+        sleep_fn(poll)
 
 
 class Classified(object):
@@ -372,6 +431,137 @@ def find_word(lines, pattern):
 
 
 # --------------------------------------------------------------------------- #
+# OCR: perintah Coach Taichou / deteksi area (alur tutorial random)
+# --------------------------------------------------------------------------- #
+
+OCR_CMD_RE = re.compile(r"\b(toss|serves?|bumps?|sets?|jumps?|spikes?|blocks?|dives?)\b", re.I)
+OCR_CMD_MAP = {
+    "toss": "toss", "serve": "toss", "serves": "toss",
+    "bump": "bump", "bumps": "bump",
+    "set": "set", "sets": "set",
+    "jump": "jump", "spike": "jump", "spikes": "jump", "block": "jump", "blocks": "jump",
+    "dive": "dive", "dives": "dive",
+}
+# cmd -> (state, action, label tombol yang dicari di layar)
+OCR_COMMANDS = {
+    "toss": ("serve_task", "tap_toss", "TOSS"),
+    "bump": ("bump_task", "tap_bump", "BUMP"),
+    "set": ("set_task", "tap_set", "SET"),
+    "jump": ("spike_task", "tap_jump", None),
+    "dive": ("dive_task", "tap_dive", "DIVE"),
+}
+# Teks yang cuma muncul di UI tutorial (bukan HUD match biasa / lobby).
+OCR_TUTORIAL_RE = re.compile(
+    r"(\btutorial\b|\bcoach\b|\btaichou\b|choose power|it dropped|press any button"
+    r"|head straight|keep playing|\bserves\b|\bsets\b|\bspikes\b|click then"
+    r"|\bthen\b.*\b(toss|jump|spike|bump|set|dive)\b)",
+    re.I)
+OCR_LOBBY_RE = re.compile(
+    r"\b(play|abilities|ability|styles|style|inventory|shop|career|clan|settings)\b", re.I)
+
+
+def _ocr_first_command(lines):
+    """Kata perintah pertama (urutan baris OCR) -> (cmd, (cx, cy, line, word))."""
+    for text, words in lines:
+        m = OCR_CMD_RE.search(text)
+        if not m:
+            continue
+        tok = m.group(1).lower()
+        cmd = OCR_CMD_MAP.get(tok)
+        if not cmd:
+            continue
+        hit = None
+        for wt, x, y, w, h in words:
+            if wt.lower().strip(".,!?:;'\"") == tok:
+                hit = (x + w / 2.0, y + h / 2.0, text, wt)
+                break
+        if hit is None and words:
+            xs = [w[1] for w in words]
+            ys = [w[2] for w in words]
+            xe = [w[1] + w[3] for w in words]
+            ye = [w[2] + w[4] for w in words]
+            hit = ((min(xs) + max(xe)) / 2.0, (min(ys) + max(ye)) / 2.0, text, m.group(1))
+        return cmd, hit
+    return None, None
+
+
+def _ocr_label_button(lines, label, height=BASE_H):
+    """Cari label tombol (TOSS/SET/BUMP/DIVE) yang berdiri sendiri di bagian bawah layar.
+
+    Baris harus persis labelnya (mis. "TOSS", "DIVE") - kata "set" di tengah kalimat
+    dialog ("and set it.") tidak dianggap tombol.
+    """
+    if not label:
+        return None
+    best = None
+    for text, words in lines:
+        if re.sub(r"[^A-Za-z]", "", text).upper() != label.upper():
+            continue
+        for wt, x, y, w, h in words:
+            if re.sub(r"[^A-Za-z]", "", wt).upper() != label.upper():
+                continue
+            cx, cy = x + w / 2.0, y + h / 2.0
+            if cy >= height * 0.62 and (best is None or cy > best[1]):
+                best = (cx, cy, text)
+    return best
+
+
+def ocr_classify(lines, cl):
+    """Gabungkan hasil OCR dengan klasifikasi template (state/aksi/koordinat tap)."""
+    if not lines:
+        return cl
+    joined = " | ".join(text for text, _ in lines)
+
+    # 1) kata SKIP selalu prioritas (kecuali state yang memang sudah soal skip/lobby)
+    if cl.state not in ("skip_prompt", "skip_button", "skip_confirm", "lobby", "transition"):
+        hit = find_word(lines, SKIP_RE)
+        if hit is not None:
+            cx, cy, text = hit
+            return Classified("skip_button", "tap_at",
+                              {"x": cx, "y": cy, "text": text, "kind": "skip"}, cl.scores)
+    if cl.state in ("lobby", "skip_confirm", "transition", "skip_prompt", "skip_button"):
+        return cl
+
+    tutorial_cue = OCR_TUTORIAL_RE.search(joined) is not None
+    lobby_hits = set(m.group(1).lower() for m in OCR_LOBBY_RE.finditer(joined))
+    is_match = (bool(re.search(r"\bhome\b", joined, re.I)) and bool(re.search(r"\baway\b", joined, re.I))) \
+        or bool(re.search(r"return to lobby", joined, re.I)) \
+        or (bool(re.search(r"\bbump\b", joined, re.I)) and bool(re.search(r"\bdive\b", joined, re.I)))
+
+    if cl.state == "unknown" and len(lobby_hits) >= 4:
+        return Classified("lobby", None, {}, cl.scores)
+    # HUD match biasa tanpa teks tutorial -> tunggu diam sampai lobby
+    if is_match and not tutorial_cue and cl.state in ("unknown", "coach_dialog", "continue_prompt"):
+        return Classified("match", None, {}, cl.scores)
+
+    if tutorial_cue:
+        cmd, hit = _ocr_first_command(lines)
+        if cmd is not None:
+            state, action, label = OCR_COMMANDS[cmd]
+            extra = {"cmd": cmd}
+            bh = _ocr_label_button(lines, label) if label else None
+            if bh is not None:
+                extra = {"x": bh[0], "y": bh[1], "text": bh[2], "kind": "cmd", "cmd": cmd}
+            return Classified(state, action, extra, cl.scores)
+        hit = find_word(lines, CONTINUE_RE)
+        if hit is not None and cl.state == "unknown":
+            cx, cy, text = hit
+            return Classified("continue_prompt", "tap_at",
+                              {"x": cx, "y": cy, "text": text, "kind": "continue"}, cl.scores)
+        if cl.state == "unknown":
+            return Classified("coach_dialog", "tap_dialog", {}, cl.scores)
+        return cl
+
+    if cl.state == "unknown":
+        hit = find_word(lines, CONTINUE_RE)
+        if hit is not None:
+            cx, cy, text = hit
+            return Classified("continue_prompt", "tap_at",
+                              {"x": cx, "y": cy, "text": text, "kind": "continue"}, cl.scores)
+    return cl
+
+
+# --------------------------------------------------------------------------- #
 # Klasifikasi state
 # --------------------------------------------------------------------------- #
 
@@ -497,6 +687,8 @@ def main(argv=None):
     ap.add_argument("--once", action="store_true", help="satu frame saja lalu keluar")
     ap.add_argument("--interval", type=float, default=0.5, help="jeda antar frame (detik), default 0.5")
     ap.add_argument("--max-seconds", type=float, default=420.0, help="batas waktu total (detik), default 420")
+    ap.add_argument("--startup-wait", type=float, default=8.0,
+                    help="batas tunggu UI tutorial muncul saat start (detik), default 8 (0 = cek sekali)")
     ap.add_argument("--templates", default=None, help="folder template (default: templates/ di sebelah script)")
     ap.add_argument("--classify", nargs="+", metavar="PNG", help="mode offline: klasifikasi file screenshot lalu keluar")
     ap.add_argument("--no-ocr", action="store_true", help="matikan OCR pencari tombol SKIP")
@@ -565,6 +757,46 @@ def main(argv=None):
         if args.verbose:
             log("ocr    : %s" % ("aktif (winsdk)" if ocr.ok else "tidak tersedia (lanjut tanpa OCR)"))
 
+    def grab_classify():
+        """Screenshot + klasifikasi + OCR (dipakai gate area & loop utama)."""
+        img = grab(adb, uid)
+        fw, fh = img.size
+        if (fw, fh) == (BASE_W, BASE_H):
+            base_img = img
+        else:
+            base_img = img.resize((BASE_W, BASE_H), Image.BILINEAR)
+        gray = cv2.cvtColor(np.asarray(base_img), cv2.COLOR_RGB2GRAY)
+
+        cl = classify(gray, tpls, extra_skip)
+
+        # OCR: cari tombol/tulisan SKIP generik di posisi mana pun, perintah Coach
+        # Taichou random (TOSS/SET/SPIKE/BUMP/DIVE/...), prompt lanjut (NEXT/OK),
+        # dan bedakan HUD match biasa dari layar tutorial.
+        # State skip_confirm / lobby / transition / skip_* tidak lewat OCR (di dialog
+        # konfirmasi ada judul "SKIP TUTORIAL" yang bikin OCR nyangkut ke judul).
+        if ocr is not None and ocr.ok and cl.state not in ("skip_prompt", "skip_button", "skip_confirm", "lobby", "transition"):
+            ocr_lines = ocr.read(base_img)
+            cl = ocr_classify(ocr_lines, cl)
+        return base_img, fw, fh, cl
+
+    # ---- gate area: cuma jalan kalau layar sekarang area tutorial.
+    # Lobby / match / area lain langsung berhenti tanpa aksi. State transition/
+    # unknown (mis. masih loading) ditunggu sampai --startup-wait detik.
+    if not args.once:
+        def gate_once():
+            try:
+                return grab_classify()[3]
+            except Exception as exc:
+                log("screencap gagal saat cek area: %s" % exc)
+                return None
+
+        area, gate_state = run_area_gate(gate_once, args.startup_wait)
+        if area != "tutorial":
+            log("area   : %s (state=%s) - BUKAN area tutorial, script tidak jalan / tidak ada aksi."
+                % (area, gate_state or "?"))
+            return EXIT_NOT_TUTORIAL
+        log("area   : tutorial (state=%s) - mulai auto-skip" % gate_state)
+
     log("mulai  : auto-skip tutorial (Ctrl+C untuk stop)")
     t0 = time.time()
     last_action = {}
@@ -582,37 +814,11 @@ def main(argv=None):
             return 1
 
         try:
-            img = grab(adb, uid)
+            base_img, fw, fh, cl = grab_classify()
         except Exception as exc:
             log("[%05.1fs] screencap gagal: %s" % (elapsed, exc))
             time.sleep(0.8)
             continue
-
-        fw, fh = img.size
-        if (fw, fh) == (BASE_W, BASE_H):
-            base_img = img
-        else:
-            base_img = img.resize((BASE_W, BASE_H), Image.BILINEAR)
-        gray = cv2.cvtColor(np.asarray(base_img), cv2.COLOR_RGB2GRAY)
-
-        cl = classify(gray, tpls, extra_skip)
-
-        # OCR: cari tombol/tulisan SKIP generik di posisi mana pun, dan prompt
-        # lanjut (NEXT/OK/...) saat state belum dikenali.
-        # State skip_confirm dikecualikan: di dialog konfirmasi ada tulisan
-        # "SKIP TUTORIAL" (judul) + tombol SKIP yang sudah ditangani template,
-        # OCR malah nyangkut ke judul dialog (bukan tombol SKIP oranye).
-        if (ocr is not None and ocr.ok and cl.state not in ("skip_prompt", "skip_button", "skip_confirm", "lobby", "transition")):
-            ocr_lines = ocr.read(base_img)
-            hit = find_word(ocr_lines, SKIP_RE)
-            kind = "skip"
-            if hit is None and cl.state == "unknown":
-                hit = find_word(ocr_lines, CONTINUE_RE)
-                kind = "continue"
-            if hit:
-                cx, cy, text = hit
-                cl = Classified("skip_button" if kind == "skip" else "continue_prompt", "tap_at",
-                                {"x": cx, "y": cy, "text": text, "kind": kind}, cl.scores)
 
         if cl.state == "unknown":
             if unknown_since is None:
@@ -646,6 +852,9 @@ def main(argv=None):
             cooldown = 1.0
             if cl.extra.get("kind") == "continue":
                 desc = "tap prompt lanjut di (%.0f,%.0f) [%s]" % (x, y, cl.extra.get("text", ""))
+            elif cl.extra.get("kind") == "cmd":
+                desc = "tap tombol %s di (%.0f,%.0f) [%s]" % (
+                    cl.extra.get("cmd", "aksi").upper(), x, y, cl.extra.get("text", ""))
             else:
                 desc = "tap tombol SKIP di (%.0f,%.0f) [%s]" % (x, y, cl.extra.get("text", "skip"))
         elif cl.action in ACTIONS:

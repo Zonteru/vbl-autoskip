@@ -17,15 +17,28 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/Zonteru/vbl-autoskip/
 
 Cara kerja (loop tiap 0.25 dtk, baca GUI game di `PlayerGui`):
 
+0. **Auto-deteksi area saat start**: cuma jalan kalau layar sekarang area tutorial (teks/tombol
+   tutorial, dialog coach, cutscene, hint, counter `SERVES/SETS/SPIKES`, tombol SKIP terdeteksi).
+   Di lobby / match / area lain script **tidak melakukan tap/click apa pun** dan langsung berhenti
+   (`getgenv().VblAutoskip.area` = `"lobby"` / `"other"`). Layar `other` (loading/transisi) dicek
+   ulang tiap 0.5 dtk sampai `CONFIG.startupWait` (default 8 dtk); kalau tetap bukan tutorial → berhenti.
 1. Dialog konfirmasi **"Head straight to a real match?"** → click tombol **SKIP** oranye di dialog.
    (Tidak pernah click KEEP PLAYING, judul dialog "SKIP TUTORIAL", atau tombol SKIP TUTORIAL di belakang dialog.)
-2. Tombol **"SKIP TUTORIAL"** (pojok kanan atas / tengah atas layar) atau cutscene "PRESS ANY BUTTON TO SKIP" → click / tap.
-3. Kalau masih di tugas tutorial dan skip tidak muncul → kerjakan otomatis:
-   - `CHOOSE POWER` / `SERVES x/3` / tombol `TOSS` → click tombol TOSS
+2. Tombol **"SKIP TUTORIAL"** (pojok kanan atas / tengah atas layar) atau cutscene "PRESS ANY BUTTON TO SKIP" → click / tap tengah layar.
+3. **Tutorialnya random** — script mengikuti apa pun yang diperintah Coach Taichou / hint pill.
+   Kata perintah pertama di teks instruksi yang menang (`TOSS then JUMP then SPIKE to serve` → TOSS,
+   `It dropped! ... set it.` → SET, `SPIKES 2/3` → JUMP, `BUMP! ...` → BUMP, `DIVE! ...` → DIVE):
+   - `TOSS` / `SERVES x/3` / `CHOOSE POWER` → click tombol TOSS (fallback tap `(634, 658)`)
+   - `BUMP!` / `DIVE!` / `SET!` di arena bot tutorial → click tombol HUD yang sesuai
+     (BUMP / SET / DIVE; fallback tap `(543, 670)` / `(634, 655)` / `(743, 670)`)
    - "It dropped! ... set it." / `SETS x/3` → click tombol SET
-   - `SPIKE` / `SPIKES x/3` → tap JUMP (`TouchGui.JumpButton`, fallback `Humanoid.Jump`) tiap ±1.4 dtk
-   - dialog Coach Taichou lain / prompt "continue" → tap kotak dialog / tengah layar
-4. Berhenti sendiri begitu layar lobby utama terdeteksi (Play, Abilities, Styles, Inventory, Shop, Career, Clan, Settings).
+   - `SPIKE` / `JUMP` / `SPIKES x/3` → tap JUMP (`TouchGui.JumpButton`, fallback `Humanoid.Jump`) tiap ±1.4 dtk
+   - dialog Coach Taichou / "tap anywhere" / "CLICK TO CONTINUE" / `NEXT` → click tombol
+     NEXT/OK/CONTINUE kalau ada, kalau tidak tap kotak dialog `(640, 470)` / tengah layar `(640, 360)`
+   Tombol yang diklik = tombol asli di `PlayerGui` (cari dari text/nama); titik tap referensi cuma fallback.
+4. Layar HUD match biasa (`HOME`–`AWAY`, `BUMP SET DIVE`, `RETURN TO LOBBY`, tanpa teks tutorial) →
+   state `match`: diam menunggu sampai lobby, tidak ada tap/nudge.
+5. Berhenti sendiri begitu layar lobby utama terdeteksi (Play, Abilities, Styles, Inventory, Shop, Career, Clan, Settings).
 
 Alur skip yang terverifikasi live (MuMu bot 2, 20 Des 2026): tap **SKIP TUTORIAL** →
 dialog `SKIP TUTORIAL / Head straight to a real match?` → tap **SKIP** oranye →
@@ -40,19 +53,32 @@ Kontrol di console executor:
 
 | Perintah | Arti |
 | --- | --- |
-| `getgenv().VblAutoskip.state` | state terakhir (`skip_confirm`, `skip_button`, `skip_prompt`, `serve_task`, `set_task`, `spike_task`, `lobby`, ...) |
+| `getgenv().VblAutoskip.state` | state terakhir (`skip_confirm`, `skip_button`, `skip_prompt`, `serve_task`, `bump_task`, `set_task`, `dive_task`, `spike_task`, `coach_dialog`, `continue_prompt`, `match`, `lobby`, ...) |
+| `getgenv().VblAutoskip.area` | hasil auto-deteksi area saat start: `"tutorial"` / `"lobby"` / `"other"` |
+| `getgenv().VblAutoskip.detectArea()` | cek area sekarang tanpa aksi → `area, sampleText` |
 | `getgenv().VblAutoskip.dump()` | print semua text/tombol yang terbaca script |
 | `getgenv().VblAutoskip.stop()` | stop loop |
-| `getgenv().VblAutoskipConfig = { poll = 0.25, maxSeconds = 600, verbose = true }` | override config (set sebelum loadstring) |
+| `getgenv().VblAutoskipConfig = { poll = 0.25, maxSeconds = 600, startupWait = 8, verbose = true }` | override config (set sebelum loadstring) |
 | `getgenv().VblAutoskipTap = function(x, y) ... end` | tap sintetis custom (set sebelum loadstring) |
 
-Test mock (Luau CLI): `powershell -File D:\testing\vbl-autoskip\test\run.ps1` — 54 check
-semua lolos (state, click tombol, fallback tap, JumpButton, Humanoid.Jump, skip cutscene/tombol,
-banner SKIP TUTORIAL → dialog konfirmasi → click SKIP oranye (KEEP PLAYING tidak pernah disentuh,
-judul dialog tidak dipilih), fallback tap `(540,513)` kalau tombol tanpa handler, teks tip loading
-diabaikan, nudge, lobby). **Belum diuji live di executor** (di MuMu bot 2 / bot 3 tidak ada executor
-terpasang; alur skip-nya sendiri sudah diverifikasi live lewat ADB di bot 2); kalau ada layar yang
-tidak kebaca, jalankan `getgenv().VblAutoskip.dump()` lalu kirim outputnya.
+Test mock (Luau CLI):
+
+```powershell
+powershell -File D:\testing\vbl-autoskip\test\run.ps1                  # 76 check suite utama
+powershell -File D:\testing\vbl-autoskip\test\run.ps1 -Scenario lobby  # start di lobby -> berhenti tanpa aksi
+powershell -File D:\testing\vbl-autoskip\test\run.ps1 -Scenario match  # start di match -> tunggu 8 dtk lalu berhenti
+powershell -File D:\testing\vbl-autoskip\test\run.ps1 -Scenario late   # start loading -> lalu tutorial -> jalan
+powershell -File D:\testing\vbl-autoskip\test\run.ps1 -Scenario botmatch # arena bot tutorial: BUMP/SET/DIVE lalu banner skip
+```
+
+Semua lolos (76 + 6 + 7 + 6 + 13 check): state, click tombol, fallback tap, JumpButton,
+Humanoid.Jump, skip cutscene/tombol, banner SKIP TUTORIAL → dialog konfirmasi → click SKIP oranye
+(KEEP PLAYING tidak pernah disentuh, judul dialog tidak dipilih), fallback tap `(540,513)` kalau
+tombol tanpa handler, teks tip loading diabaikan, nudge, perintah BUMP/SET/DIVE di arena bot
+tutorial, tombol NEXT untuk continue, dialog coach tanpa kata perintah, state `match` diam, lobby.
+**Belum diuji live di executor** (di MuMu bot 2 / bot 3 tidak ada executor terpasang; alur skip-nya
+sendiri sudah diverifikasi live lewat ADB di bot 2); kalau ada layar yang tidak kebaca, jalankan
+`getgenv().VblAutoskip.dump()` lalu kirim outputnya.
 
 ---
 
@@ -61,13 +87,23 @@ tidak kebaca, jalankan `getgenv().VblAutoskip.dump()` lalu kirim outputnya.
 Dijalankan dari PC lewat ADB. Nyambung ke instance MuMu berdasarkan **nama**
 (mis. `bot 2`), lalu loop terus-menerus:
 
-1. Ambil screenshot display Android tempat Roblox tampil.
-2. Klasifikasi layar lewat template matching (OpenCV) + OCR opsional (Windows OCR).
-3. Dialog konfirmasi "Head straight to a real match?" → tap tombol SKIP oranye.
+1. **Auto-deteksi area saat start** (`--startup-wait`, default 8 dtk): kalau layar sekarang
+   BUKAN area tutorial (lobby, match, atau layar lain) → script **berhenti tanpa tap/click apa pun**
+   dengan exit code `4`. Layar loading/unknown dicek ulang tiap 0.5 dtk sampai batas tunggu.
+   Kalau area tutorial (termasuk dialog konfirmasi / cutscene skip / arena bot tutorial) → jalan.
+2. Ambil screenshot display Android tempat Roblox tampil.
+3. Klasifikasi layar lewat template matching (OpenCV) + OCR opsional (Windows OCR).
+4. Dialog konfirmasi "Head straight to a real match?" → tap tombol SKIP oranye.
    Tombol "SKIP TUTORIAL" / tulisan **SKIP** → langsung di-tap.
-4. Kalau masih di tugas tutorial dan skip tidak muncul → tap tombol yang dibutuhkan
-   sampai selesai (TOSS → SET → JUMP/SPIKE ×3).
-5. Berhenti sendiri begitu layar lobby utama terdeteksi (state `lobby`, exit 0).
+5. Kalau masih di tugas tutorial dan skip tidak muncul → tunggu, lalu ikuti perintah
+   Coach Taichou yang random: kata perintah pertama di teks instruksi yang menang
+   (`TOSS then JUMP then SPIKE to serve` → TOSS, `It dropped! ... set it.` → SET,
+   `BUMP! ...` → BUMP, `DIVE! ...` → DIVE, `SPIKES 2/3` → JUMP). Tombol yang dicari lewat OCR
+   (label tombol berdiri sendiri di bagian bawah layar) atau titik referensi tetap.
+   Prompt lanjut (`NEXT`/`OK`/`CLICK TO CONTINUE`) → tap katanya.
+6. Layar HUD match biasa (`HOME`–`AWAY`, `BUMP SET DIVE`, `RETURN TO LOBBY`, tanpa teks tutorial)
+   → state `match`: diam menunggu sampai lobby, tidak tap apa pun.
+7. Berhenti sendiri begitu layar lobby utama terdeteksi (state `lobby`, exit 0).
 
 ## Kebutuhan
 
@@ -115,13 +151,15 @@ Stop kapan saja dengan `Ctrl+C`.
 | `--once` | Satu frame lalu keluar (exit 0; lihat baris `state=...` di log) |
 | `--interval DETIK` | Jeda antar frame, default `0.5` |
 | `--max-seconds DETIK` | Batas total waktu, default `420` (7 menit) |
+| `--startup-wait DETIK` | Batas tunggu UI tutorial muncul saat start, default `8` (`0` = cek sekali); lewat dari ini & bukan tutorial → exit 4 |
 | `--templates FOLDER` | Folder template lain (default `templates/` di sebelah script) |
 | `--classify PNG [PNG ...]` | Mode offline: klasifikasi file screenshot lalu keluar |
 | `--no-ocr` | Matikan OCR Windows (hanya template matching) |
 | `-v`, `--verbose` | Tampilkan skor semua template tiap frame + status OCR |
 
 Kode keluar: `0` = lobby tercapai (selesai) / `--once`, `1` = timeout `--max-seconds`,
-`2` = gagal setup (MuMu/adb/template), `3` = Roblox tidak ada di foreground, `130` = Ctrl+C.
+`2` = gagal setup (MuMu/adb/template), `3` = Roblox tidak ada di foreground,
+`4` = start di area bukan tutorial (tidak ada aksi sama sekali), `130` = Ctrl+C.
 
 ## Alur tutorial yang ditangani
 
@@ -137,9 +175,19 @@ Diukur langsung di MuMu Android 15 (Roblox tampil di display logis #2, layar 128
 | Layar gelap / loading + tip | `transition` | tunggu |
 | Cutscene "PRESS ANY BUTTON TO SKIP" | `skip_prompt` | tap tengah `(640, 360)` |
 | Tombol/tulisan "SKIP/Skip" lain (via OCR) | `skip_button` | tap posisi kata "skip" |
-| Dialog Coach Taichou lain | `coach_dialog` | tap kotak dialog `(640, 470)` |
+| Coach Taichou: "BUMP! ..." / `BUMP` di HUD arena bot tutorial | `bump_task` | OCR: tap label BUMP di bawah layar; fallback `(543, 670)` (Lua: click tombolnya) |
+| Coach Taichou: "DIVE! ..." | `dive_task` | OCR: tap label DIVE di bawah layar; fallback `(743, 670)` (Lua: click tombolnya) |
+| Dialog Coach Taichou lain (tanpa kata perintah) | `coach_dialog` | tap kotak dialog `(640, 470)` |
+| Prompt lanjut `NEXT`/`OK`/`CLICK TO CONTINUE` | `continue_prompt` | tap posisi katanya via OCR (kalau tidak ketemu → tap tengah) |
+| HUD match biasa tanpa teks tutorial (HOME–AWAY, BUMP/SET/DIVE, RETURN TO LOBBY) | `match` | diam, tidak tap, tunggu lobby |
 | Lobby utama (bar Play/Abilities/Styles/Inventory/Shop/Career/Clan/Settings) | `lobby` | selesai, exit 0 |
-| Tidak dikenali | `unknown` | tunggu; kalau kata NEXT/OK/CONTINUE/START/BEGIN terlihat via OCR → tap; kalau >12 dtk tetap unknown → tap nudge `(640, 470)` tiap 5 dtk |
+| Tidak dikenali | `unknown` | tunggu; kalau >12 dtk tetap unknown → tap nudge `(640, 470)` tiap 5 dtk |
+
+Kata perintah yang dikenali (OCR): `TOSS`, `SERVE(S)`, `BUMP(S)`, `SET(S)`, `JUMP`, `SPIKE(S)`,
+`BLOCK(S)`, `DIVE(S)`. Yang menang = kata perintah paling awal di teks instruksi (label lepas,
+bukan isi tombol HUD). Cue tutorial untuk auto-deteksi area: kata `tutorial`, `coach`, `taichou`,
+`serves/sets/spikes`, `choose power`, `it dropped`, `press any button`, `head straight`,
+`keep playing`, `click then`, `... then ...` + kata aksi, `tap anywhere`.
 
 Semua koordinat di atas relatif layar 1280×720 dan di-scale otomatis kalau ukuran
 screenshot berbeda.
@@ -184,11 +232,19 @@ Template bawaan:
   spike ≥ 0.80/0.64 → coach ≥ 0.78.
   (Pada screenshot uji: template cocok 0.94–1.00, state lain maksimal ~0.53; cutscene skip kena 0.79
   waktu teksnya kepotong sidebar MuMu, makanya threshold skip diturunkan ke 0.74.)
-- **OCR (opsional)**: Windows OCR `en-US` via paket `winsdk`. Mencari kata `skip`
-  (regex `\bskip\b`) di semua state non-lobby, dan prompt lanjut (`continue|next|start|begin|got it|tap to continue|tap anywhere|ok`)
-  hanya saat state `unknown`. Saat `skip_confirm` OCR dimatikan (judul dialognya juga bertuliskan
-  "SKIP TUTORIAL" — dulu OCR malah nyangkut ke judul dialog). Kalau `winsdk`/OCR tidak tersedia, script jalan terus tanpa OCR.
-- **Cooldown tap**: TOSS 6 dtk, SET 2 dtk, JUMP 1.4 dtk, skip 1 dtk, dialog 1.5 dtk.
+- **OCR (opsional)**: Windows OCR `en-US` via paket `winsdk`. Di semua state non-lobby/non-transition:
+  cari `skip` (regex `\bskip\b`) → tap posisinya. Lalu digabung dengan klasifikasi template
+  (`ocr_classify`): deteksi cue tutorial + perintah pertama (`_ocr_first_command`), cari label tombol
+  berdiri sendiri di bawah layar (`TOSS`/`SET`/`BUMP`/`DIVE`), deteksi lobby via ≥4 kata menu, dan
+  HUD match tanpa teks tutorial → `match`. Prompt lanjut (`continue|next|start|begin|got it|tap to
+  continue|tap anywhere|ok`) dipakai saat state `unknown` atau cue tutorial tanpa perintah.
+  Saat `skip_confirm` OCR dimatikan (judul dialognya juga bertuliskan "SKIP TUTORIAL" — dulu OCR
+  malah nyangkut ke judul dialog). Kalau `winsdk`/OCR tidak tersedia, script jalan terus tanpa OCR
+  (perintah random BUMP/DIVE yang tidak ada templatenya tidak akan kebaca — pasang `winsdk`).
+- **Cooldown tap**: TOSS 6 dtk, SET 2 dtk, BUMP/DIVE 1.2 dtk, JUMP 1.4 dtk, skip/tap_at 1 dtk, dialog 1.5 dtk.
+- **Auto-deteksi area** (`run_area_gate`): `area_of(cl)` → `tutorial` untuk state
+  `TUTORIAL_STATES`, `lobby` untuk `lobby`, sisanya `other`. `other` diulang tiap 0.5 dtk sampai
+  `--startup-wait` habis; hasil bukan `tutorial` → exit 4 tanpa aksi. `--once` melewati gate.
 
 ## Status verifikasi
 
@@ -206,3 +262,13 @@ Template bawaan:
   tutorial fresh sampai exit 0 (bagian-bagiannya sudah diuji live semua; kombinasi loop-nya
   belum diulang di tutorial yang baru di-reset). Jalankan pertama kali dengan `--dry-run` untuk
   memastikan state terbaca, lalu tanpa `--dry-run`.
+- **Auto-deteksi area** (offline, 13 check `test_gate.py` + 29 screenshot asli lewat `ocr_classify`):
+  layar tutorial (serve/dialog/banner/cutscene) → `tutorial`; lobby → `lobby`; match/black/loading →
+  `other`; loading lalu tutorial → `tutorial`; loading terus sampai `--startup-wait` → `other`
+  (16× tunggu). Skenario OCR sintetis (perintah BUMP/DIVE/SET, hint `TOSS then ...`, HUD match,
+  lobby via OCR) semua lolos.
+- **Belum diuji live**: variasi tutorial random yang baru (arena main bareng bot tutorial dengan
+  perintah BUMP/DIVE, cutscene awal yang minta click, dsb) — semua instance MuMu sedang mati saat
+  perubahan ini dibuat, jadi generalisasi perintah baru diverifikasi lewat mock/OCR offline.
+  Kalau ada layar random yang belum kebaca: kirim screenshot 1280×720 (atau `VblAutoskip.dump()`
+  untuk versi Lua) supaya cue/perintahnya ditambahkan.
