@@ -21,13 +21,17 @@ check(V.area == nil, "area belum diputuskan (masih cek ulang)", tostring(V.area)
 check(V.running == true, "masih menunggu UI tutorial muncul", tostring(V.running))
 check(#MOCK.clicks == 0 and #MOCK.taps == 0, "tidak ada aksi saat menunggu", activity())
 
--- startupWait default 8 dtk -> 16 attempt x 0.5 dtk
-MOCK.step(20)
+-- startupWait default 30 dtk -> 60 attempt x 0.5 dtk
+MOCK.step(65)
 check(V.area == "other", "area=other setelah startupWait habis", tostring(V.area))
+check(V.stopReason == "not_tutorial", "stopReason=not_tutorial", tostring(V.stopReason))
 check(V.running == false, "loop berhenti (match bukan tutorial)", tostring(V.running))
 check(V.state == nil, "tidak ada state tutorial yang dijalankan", tostring(V.state))
 check(#MOCK.clicks == 0 and #MOCK.taps == 0 and MOCK.lobbyClicks == 0,
     "tidak ada click/tap sama sekali", activity())
+local info = V.statusGui and MOCK.find(V.statusGui, "Info")
+check(info ~= nil and info.Text:find("berhenti: bukan tutorial", 1, true) ~= nil,
+    "panel status bilang berhenti: bukan tutorial", info and info.Text)
 
 print(string.format("%d passed, %d failed", pass, fail))
 if fail > 0 then

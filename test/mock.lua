@@ -223,6 +223,14 @@ local function newInstance(className)
         return rawget(self, "_attributes")
     end)
 
+    rawset(t, "GetAttribute", function(self, name)
+        return rawget(self, "_attributes")[name]
+    end)
+
+    rawset(t, "SetAttribute", function(self, name, value)
+        rawget(self, "_attributes")[name] = value
+    end)
+
     rawset(t, "GetPropertyChangedSignal", function(self, prop)
         local sigs = rawget(self, "_signals")
         local key = "prop:" .. tostring(prop)

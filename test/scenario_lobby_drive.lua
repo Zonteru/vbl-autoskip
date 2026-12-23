@@ -20,10 +20,14 @@ check(type(V) == "table" and V.running == true, "loop spawned", tostring(V and V
 
 MOCK.step(1)
 check(V.area == "lobby", "area=lobby", tostring(V.area))
+check(V.stopReason == "not_tutorial", "stopReason=not_tutorial", tostring(V.stopReason))
 check(V.running == false, "loop berhenti (tidak jalan di lobby)", tostring(V.running))
 check(V.state == nil, "tidak ada state tutorial yang dijalankan", tostring(V.state))
 check(#MOCK.clicks == 0 and #MOCK.taps == 0 and MOCK.lobbyClicks == 0,
     "tidak ada click/tap sama sekali", activity())
+local info = V.statusGui and MOCK.find(V.statusGui, "Info")
+check(info ~= nil and info.Text:find("area: lobby", 1, true) ~= nil,
+    "panel status menampilkan area: lobby", info and info.Text)
 
 MOCK.time = 5
 MOCK.step(5)

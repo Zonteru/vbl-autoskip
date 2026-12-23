@@ -15,6 +15,7 @@ local V = MOCK.env.VblAutoskip
 MOCK.time = 0
 MOCK.step(2)
 check(V.area == nil, "loading -> masih menunggu (2 attempt)", tostring(V.area))
+check(V.stopReason == nil, "belum ada stopReason saat menunggu", tostring(V.stopReason))
 check(V.running == true, "loop masih hidup saat loading", tostring(V.running))
 check(#MOCK.clicks == 0 and #MOCK.taps == 0, "tidak ada aksi selama loading",
     string.format("clicks=%d taps=%d", #MOCK.clicks, #MOCK.taps))
